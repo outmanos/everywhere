@@ -73,6 +73,9 @@ ResultModel::ResultModel(const QString &socketPath, QObject *parent) : QAbstract
     if (m_folderIcon.isNull() || m_folderIcon.pixmap(16).toImage() == m_fileIcon.pixmap(16).toImage())
         m_folderIcon = folderFallback();
     m_fileIcons = FileIcons::shared();
+    connect(m_fileIcons.get(), &FileIcons::ready, this, [this] {
+        if (rowCount() > 0) emit dataChanged(index(0, Name), index(rowCount() - 1, Name), {Qt::DecorationRole});
+    });
     m_folderIcon = FileIcons::kept(m_fileIcons, QStringLiteral(":folder"), m_folderIcon);
     m_fileIcon = FileIcons::kept(m_fileIcons, QStringLiteral(":file"), m_fileIcon);
 #endif
@@ -1084,28 +1087,20 @@ QIcon ResultModel::iconFor(const ev::Row &row) const {
     const QString suffix = dot > 0 ? name.mid(dot + 1).toLower() : QString();
     const QString key = suffix.isEmpty() ? QStringLiteral(":file") : suffix;
     auto it = m_icons.constFind(key);
-    if (it != m_icons.constEnd()) return *it;
 #ifdef Q_OS_WIN
-    // The shell icon for the type: the icon of the program the type opens with (MusicBee for FLAC, say), or
-    // the type's own icon, which is what Explorer shows.
-    QIcon icon;
-    if (!suffix.isEmpty()) {
-        icon = FileIcons::kept(m_fileIcons, key, shellIcon(QStringLiteral("shell-icon.") + suffix));
+    if (it == m_icons.constEnd()) {
+        // The shell icon for the type: the icon of the program the type opens with (MusicBee for FLAC, say), or
+        // the type's own icon, which is what Explorer shows.
+        QIcon icon;
+        if (!suffix.isEmpty()) icon = FileIcons::kept(m_fileIcons, key, shellIcon(QStringLiteral("shell-icon.") + suffix));
+        it = m_icons.insert(key, icon.isNull() ? m_fileIcon : icon);
     }
     // A few file kinds carry an icon of their own rather than their type's.
     if ((suffix == QLatin1String("exe") || suffix == QLatin1String("lnk") || suffix == QLatin1String("ico") ||
-         suffix == QLatin1String("url")) && readsRowFiles(false)) {
-        const QString ownKey = QStringLiteral("path:") + ev::decodePath(row.path);
-        auto own = m_icons.constFind(ownKey);
-        if (own == m_icons.constEnd()) {
-            const QIcon fromFile = shellIcon(ev::decodePath(row.path));
-            own = m_icons.insert(ownKey, fromFile.isNull() ? icon : fromFile);
-        }
-        icon = *own;
-    }
-    if (icon.isNull()) icon = m_fileIcon;
-    it = m_icons.insert(key, icon);
+         suffix == QLatin1String("url")) && readsRowFiles(false))
+        return FileIcons::own(m_fileIcons, ev::decodePath(row.path), row.changed ? row.changed : row.mtime, *it);
 #else
+    if (it != m_icons.constEnd()) return *it;
     const QString type = QMimeDatabase().mimeTypeForFile(name, QMimeDatabase::MatchExtension).iconName();
     QIcon icon = QIcon::fromTheme(type, m_fileIcon);
     it = m_icons.insert(key, icon);

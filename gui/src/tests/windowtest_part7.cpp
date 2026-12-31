@@ -109,6 +109,7 @@
 #include "resultcolors.h"
 #include "resultmodel.h"
 #include "resultsexport.h"
+#include "fileicons.h"
 #include "shellmenu.h"
 #include "toolsdialogs.h"
 #include "windowtest_p.h"
@@ -2279,6 +2280,48 @@ void section85(WindowTestContext &ctx) {
     window.view()->scrollTo(model->index(many - 1, 0));
     const bool bottom = waitFor([&] { return filled(many - 60, many); }, 10000);
     ctx.check(top && bottom, "a Windows property's column has each file's own value, also far down the list");
+    // Icons: a program has its own, read in a thread, and none is asked for again when the list is painted again.
+    {
+        FileIcons::pretend([](const QString &path, int px) {
+            QThread::msleep(400);
+            QImage image(px, px, QImage::Format_ARGB32_Premultiplied);
+            image.fill(path.contains(QLatin1String("one")) ? Qt::red : Qt::blue);
+            return path.contains(QLatin1String("none")) ? QImage() : image;
+        });
+        for (const char *file : {"a-one.exe", "b-two.exe", "c-none.exe", "d-text.txt"}) {
+            QFile made(place.filePath(tag + QLatin1Char('-') + QLatin1String(file)));
+            if (made.open(QIODevice::WriteOnly)) made.write("x");
+        }
+        window.sortBy(ResultModel::Name);
+        window.setSortOrder(Qt::AscendingOrder);
+        window.setQuery(tag + QStringLiteral(" ext:exe;txt"));
+        const bool four = waitFor([&] {
+            if (!model->isSearching() && model->rowCount() != 4) window.runSearch();
+            return !model->isSearching() && model->rowCount() == 4 && model->waitForRow(3);
+        }, 30000);
+        const auto drawn = [&](int row) { return model->index(row, ResultModel::Name).data(Qt::DecorationRole).value<QIcon>().pixmap(QSize(48, 48), 1.0).toImage(); };
+        const auto is = [&](int row, QColor color) { const QImage image = drawn(row); return !image.isNull() && image.pixelColor(image.width() / 2, image.height() / 2) == color; };
+        drawn(3);
+        QElapsedTimer clock;
+        clock.start();
+        const QImage before = drawn(0);
+        const qint64 took = clock.elapsed();
+        const bool type = !before.isNull() && before == drawn(1) && before == drawn(2) && !is(0, Qt::red);
+        if (!four || !type || took >= 300) std::printf("  four %d, the type's %d, %lld ms\n", four, type, static_cast<long long>(took));
+        ctx.check(four && type && took < 300, "a program has its type's icon at once while its own is read");
+        ctx.check(waitFor([&] { return is(0, Qt::red) && is(1, Qt::blue); }, 10000) && drawn(2) == before, "then each has its own, and one without keeps its type's");
+        window.view()->viewport()->repaint();
+        const int asked = FileIcons::shared()->asked();
+        for (int i = 0; i < 20; ++i) window.view()->viewport()->repaint();
+        ctx.check(FileIcons::shared()->asked() == asked, "painting the list again asks Windows for no icon again");
+        FileIcons::pretend({});
+        window.showColumns({ResultModel::Name, size}, true);
+        window.setQuery(query);
+        waitFor([&] {
+            if (!model->isSearching() && model->rowCount() != many) window.runSearch();
+            return !model->isSearching() && model->rowCount() == many;
+        }, 30000);
+    }
     // Two windows, each sorted by another property, while files come (#407).
     {
         QPointer<MainWindow> beside = window.createWindow();
