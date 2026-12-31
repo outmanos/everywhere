@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=everywhere.DesktopSearch
+Exec=/usr/bin/everywhere --desktop-search

@@ -1,0 +1,41 @@
+name: Translation improvement
+description: Suggest better wording for text in Everywhere's window, in your language.
+title: "[Translation] "
+labels: ["translation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Most of Everywhere's translations were drafted with AI and have not been read by a fluent speaker yet.
+        Thank you for making them better. The language pages list every drafted text: docs/translations.
+  - type: input
+    id: language
+    attributes:
+      label: Language
+      description: The locale code, as on the language page (fr_FR, pt_BR, zh_TW...).
+    validations:
+      required: true
+  - type: textarea
+    id: english
+    attributes:
+      label: English text
+      description: The text as Everywhere writes it in English.
+    validations:
+      required: true
+  - type: textarea
+    id: current
+    attributes:
+      label: Current translation
+      description: What Everywhere shows now (empty when the text is still in English).
+  - type: textarea
+    id: suggested
+    attributes:
+      label: Better translation
+      description: Keep placeholders such as %1 or $o, and the & before the access key letter, where the text has them.
+    validations:
+      required: true
+  - type: input
+    id: where
+    attributes:
+      label: Where it appears
+      description: Optional. The menu, dialog or Options page.

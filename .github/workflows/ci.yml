@@ -1,0 +1,131 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      # rust-toolchain.toml pins the version; rustup on the runner installs it on first use.
+      - run: rustup show
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked
+      # The file system readers are tested against images built by the real mkfs tools.
+      - name: Install file system tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq btrfs-progs e2fsprogs xfsprogs dosfstools mtools ffmpeg && mkfs.btrfs --version && mkfs.xfs -V
+      - run: cargo test --workspace --locked --no-fail-fast -- --nocapture
+
+      - name: Build NTFS fixture (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ntfs-3g
+          truncate -s 256M "$RUNNER_TEMP/ntfs.img"
+          mkntfs -F -Q -q "$RUNNER_TEMP/ntfs.img"
+          mkdir "$RUNNER_TEMP/mnt"
+          sudo mount -t ntfs-3g -o loop,uid=$(id -u),gid=$(id -g) "$RUNNER_TEMP/ntfs.img" "$RUNNER_TEMP/mnt"
+          bash ci/ntfs-fixture.sh "$RUNNER_TEMP/mnt" "$RUNNER_TEMP/ntfs.list"
+          sudo umount "$RUNNER_TEMP/mnt"
+          echo "EVERYWHERE_NTFS_IMAGE=$RUNNER_TEMP/ntfs.img" >> "$GITHUB_ENV"
+          echo "EVERYWHERE_NTFS_LISTING=$RUNNER_TEMP/ntfs.list" >> "$GITHUB_ENV"
+
+      # A live volume formatted and written by Windows itself, read through its volume handle.
+      - name: Build NTFS fixture (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tmp = $env:RUNNER_TEMP -replace '\\', '/'
+          "create vdisk file=`"$env:RUNNER_TEMP\ntfs.vhd`" maximum=256 type=expandable",
+          "attach vdisk", "create partition primary", "format fs=ntfs quick", "assign letter=V" |
+            Set-Content "$env:RUNNER_TEMP\diskpart.txt" -Encoding ascii
+          diskpart /s "$env:RUNNER_TEMP\diskpart.txt"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & "C:\Program Files\Git\bin\bash.exe" ci/ntfs-fixture.sh /v "$tmp/ntfs.list"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Write-VolumeCache V
+          "EVERYWHERE_NTFS_IMAGE=\\.\V:" >> $env:GITHUB_ENV
+          "EVERYWHERE_NTFS_LISTING=$tmp/ntfs.list" >> $env:GITHUB_ENV
+
+      - name: NTFS reader against the real volume
+        env:
+          EVERYWHERE_NTFS_REQUIRED: 1
+        run: cargo test -p everywhere-core --test ntfs_image --locked -- --nocapture
+
+  # The installer and the service modes on a clean Windows machine: the runner is elevated and has no EverywhereIndex
+  # service, so tools/installer_test.ps1 runs its whole test, service included. Its log has the ok: lines that
+  # tools/windows_matrix.py reads with --window-log.
+  installer:
+    name: Installer and service (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: cargo build --release --locked -p es -p everywhered
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.9.1"
+          host: windows
+          target: desktop
+          arch: win64_mingw
+          tools: tools_mingw1310
+          cache: true
+      - name: Build the window
+        shell: bash
+        run: |
+          mkdir -p target/gui && cd target/gui
+          qmake ../../gui/everywhere-gui.pro EVERYWHERE_PROFILE=release "CONFIG+=release" "CONFIG-=debug_and_release"
+          mingw32-make -j"$(nproc)"
+      - name: Stage
+        shell: bash
+        run: |
+          mkdir -p stage
+          cp target/gui/release/everywhere.exe stage/ 2>/dev/null || cp target/gui/everywhere.exe stage/
+          cp target/release/{es,everywhered}.exe stage/
+          windeployqt --release --no-translations --no-opengl-sw stage/everywhere.exe
+      - name: Installer test
+        shell: powershell
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+          $lines = powershell -ExecutionPolicy Bypass -File tools\installer_test.ps1 -Stage stage
+          $code = $LASTEXITCODE
+          $lines
+          # UTF-8 without a byte order mark (Windows PowerShell's Tee-Object writes UTF-16).
+          [IO.File]::WriteAllLines("$PWD\installer-test.log", [string[]]$lines)
+          exit $code
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: installer-test-log
+          path: installer-test.log
+          retention-days: 30
+
+  gui:
+    name: GUI builds
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq qt6-base-dev
+      - run: |
+          mkdir -p "$RUNNER_TEMP/gui" && cd "$RUNNER_TEMP/gui"
+          qmake6 "$GITHUB_WORKSPACE/gui/everywhere-gui.pro"
+          make -j"$(nproc)"
+      # The manual pages and completions say what the programs' help says.
+      - run: |
+          cargo build -q -p es -p everywhered
+          python3 tools/cli_docs.py --check --es target/debug/es --service target/debug/everywhered --gui "$RUNNER_TEMP/gui/everywhere"

@@ -1,0 +1,9 @@
+QT = widgets network
+CONFIG += console c++20
+CONFIG -= app_bundle
+TARGET = recently-closed-smoke
+INCLUDEPATH += ../src
+SOURCES += recently_closed_smoke.cpp
+GUI_BUILD = $$clean_path($$PWD/../../target/gui)
+LIBS += $$files($$GUI_BUILD/*.o)
+LIBS -= $$GUI_BUILD/main.o

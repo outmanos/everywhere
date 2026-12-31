@@ -1,0 +1,60 @@
+# search<tab>name or path<tab>the name as Everything 1.5.0.1404a gives it highlighted (what was found is between asterisks).
+# Read by the engine's test `marks_are_everythings` and by the window test. More with MARKS=yes tools/service-vm.sh everything.
+notes	Notes.md	*Notes*.md
+note te	notes.txt	*note*s.txt
+report|todo	todo list.txt	*todo* list.txt
+<report | todo> docx	report-2021.docx	*report*-2021.*docx*
+notes !txt	Notes.md	*Notes*.md
+!<notes txt> report	Report 2020.docx	*Report* 2020.docx
+!!notes	notes.txt	*notes*.txt
+n*s.txt	notes.txt	*n*ote*s.txt*
+*.txt	Straße.txt	Straße*.txt*
+*ote*	quote's.txt	qu*ote*'s.txt
+no?es*	notes (1).txt	*no*t*es* (1).txt
+*o*e*	one crème.txt	*o*n*e* crème.txt
+*o*e*	Photo 010.jpeg	Ph*o*to 010.jp*e*g
+r*t*2*	REPORT_2022.DOCX	*R*EPOR*T*_*2*022.DOCX
+case:Notes	Notes.md	*Notes*.md
+file:case:Report	Report 2020.docx	*Report* 2020.docx
+ww:report	report.final.v2.pdf	*report*.final.v2.pdf
+wfn:notes.txt	notes.txt	*notes.txt*
+startwith:re	Résumé.pdf	*Ré*sumé.pdf
+endwith:txt	UPPER.TXT	UPPER.*TXT*
+prefix:rep	report-2021.docx	*rep*ort-2021.docx
+suffix:ort	REPORT_2022.DOCX	REP*ORT*_2022.DOCX
+regex:^n	naïve café.txt	*n*aïve café.txt
+regex:\d+	01 - Intro.mp3	*01* - Intro.mp*3*
+regex:"a|e"	a1b2c3.txt	*a*1b2c3.txt
+regex:n(ot)es	notes.txt	*notes*.txt
+case:regex:[A-Z]	MiXeD.TxT	*M*i*X*e*D*.*T*x*T*
+!regex:^n	report.txt	report.txt
+ext:txt	MiXeD.TxT	MiXeD.*TxT*
+ext:txt;md	README.MD	README*.MD*
+extension:tx	MiXeD.TxT	MiXeD.*Tx*T
+audio:	song.mp3	song*.mp3*
+stem:t	todo list.txt	*t*odo lis*t*.txt
+basename:t	todo list.txt	*t*odo lis*t*.*t*x*t*
+*s*.*	Notes.md	Note*s.*md
+*.*	.hidden-config	*.*hidden-config
+*	notes.txt	notes.txt
+regex:o(?=t)	double..dot.txt	double..d*o*t.txt
+child:notes	sub	sub
+!notes|txt	todo list.txt	todo list.*txt*
+!<!notes>	notes.txt	*notes*.txt
+startwith:notes|endwith:md	Notes.md	*Notes*.*md*
+dm:2020 len:5	notes.txt	notes.txt
+cafe	naïve café.txt	naïve *café*.txt
+diacritics:café	naïve café.txt	naïve *café*.txt
+strasse	Straße.txt	*Straße*.txt
+straße	strasse.txt	*strasse*.txt
+AE	k19xæy.txt	k19x*æ*y.txt
+todo list	todo list.txt	*todo* *list*.txt
+"o l"	todo list.txt	tod*o l*ist.txt
+o ot ote	quote's.txt	qu*ote*'s.txt
+.	a.b.c.d	a*.*b*.*c*.*d
+[1]	test[1].txt	test*[1]*.txt
+sub/notes	/home/cmp/sub/notes.txt	*notes*.txt
+path:notes	/home/cmp/sub/notes.txt	*notes*.txt
+path:sub	/home/cmp/sub/notes.txt	notes.txt
+sub/*.txt	/home/cmp/sub/notes.txt	notes*.txt*
+docs/n	/home/cmp/docs/notes.txt	*n*otes.txt

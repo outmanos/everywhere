@@ -1,0 +1,27 @@
+<RCC>
+    <qresource prefix="/icons">
+        <file>resources/everywhere-gradient.svg</file>
+        <file>resources/everywhere-white.svg</file>
+        <file>resources/glyphs/search.svg</file>
+        <file>resources/glyphs/shield.svg</file>
+        <file>resources/glyphs/clear.svg</file>
+        <file>resources/glyphs/plus.svg</file>
+        <file>resources/glyphs/chevron-down.svg</file>
+        <file>resources/glyphs/view-details.svg</file>
+        <file>resources/glyphs/view-thumbnails.svg</file>
+        <file>resources/light-16.png</file>
+        <file>resources/light-24.png</file>
+        <file>resources/light-32.png</file>
+        <file>resources/light-48.png</file>
+        <file>resources/light-64.png</file>
+        <file>resources/light-128.png</file>
+        <file>resources/light-256.png</file>
+        <file>resources/dark-16.png</file>
+        <file>resources/dark-24.png</file>
+        <file>resources/dark-32.png</file>
+        <file>resources/dark-48.png</file>
+        <file>resources/dark-64.png</file>
+        <file>resources/dark-128.png</file>
+        <file>resources/dark-256.png</file>
+    </qresource>
+</RCC>

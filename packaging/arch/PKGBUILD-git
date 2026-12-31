@@ -1,0 +1,7 @@
+# Builds the package from the clone this file is in, no release needed: makepkg -si -p PKGBUILD-git
+# Everything but the version and the source is as in PKGBUILD.
+source "$startdir/PKGBUILD"
+pkgver=0.0.0.r$(git -C "$startdir" rev-list --count HEAD).g$(git -C "$startdir" rev-parse --short HEAD)
+makedepends+=('git')
+source=("$pkgname-$pkgver::git+file://$(git -C "$startdir" rev-parse --show-toplevel)")
+sha256sums=('SKIP')

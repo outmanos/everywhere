@@ -1,0 +1,19 @@
+/target/
+build/
+*.o
+.qmake.stash
+Makefile
+# The SDK library's Makefile is written by hand, not by qmake; what it builds stays out.
+!/sdk/linux/Makefile
+/sdk/linux/libEverything.so
+/sdk/linux/check
+/sdk/linux/api
+/sdk/linux/actions
+/sdk/linux/example
+/fuzz/target/
+/fuzz/corpus/
+/fuzz/artifacts/
+__pycache__/
+# What makepkg leaves beside the recipe.
+/packaging/arch/*/
+/packaging/arch/*.pkg.tar.*

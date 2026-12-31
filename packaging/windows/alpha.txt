@@ -1,0 +1,17 @@
+Everywhere for Windows is an early alpha.
+
+The installer offers four ways to index files.
+
+Install the Everywhere Service (recommended)
+Windows starts the service automatically. The search window runs as your standard user. This mode requires an all-users installation in Program Files.
+
+Run the indexing process as administrator
+Windows prompts for elevation when starting the separate indexer. The search window runs as your standard user.
+
+Run Everywhere as administrator
+The search window and its indexer both run as administrator.
+
+Configure manually
+Start as a standard user and choose a folder under Index > Choose Indexed Folder.
+
+The first three modes scan fixed NTFS drives by default. You can narrow the scope to a single folder under Index. This alpha uses directory scans and supports rescanning from the Index menu. Native Windows validation is pending.

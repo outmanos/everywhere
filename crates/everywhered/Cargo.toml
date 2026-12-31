@@ -1,0 +1,17 @@
+[package]
+name = "everywhered"
+description = "Everywhere service: indexes the machine, keeps the index current, answers queries"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+everywhere-core = { path = "../everywhere-core" }
+everywhere-sys = { path = "../everywhere-sys" }
+rayon = "1"
+sha2 = "0.10"
+
+[lints]
+workspace = true

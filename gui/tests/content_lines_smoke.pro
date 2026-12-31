@@ -1,0 +1,9 @@
+QT = widgets network testlib
+CONFIG += console c++20
+CONFIG -= app_bundle
+TARGET = content-lines-smoke
+INCLUDEPATH += ../src
+SOURCES += content_lines_smoke.cpp
+GUI_BUILD = $$clean_path($$PWD/../../target/gui)
+LIBS += $$files($$GUI_BUILD/*.o)
+LIBS -= $$GUI_BUILD/main.o

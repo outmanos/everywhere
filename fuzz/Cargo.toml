@@ -1,0 +1,112 @@
+[package]
+name = "everywhere-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+libfuzzer-sys = "0.4"
+everywhere-core = { path = "../crates/everywhere-core" }
+everywhere-sys = { path = "../crates/everywhere-sys" }
+sha2 = "0.10"
+
+[[bin]]
+name = "ntfs"
+path = "fuzz_targets/ntfs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "btrfs"
+path = "fuzz_targets/btrfs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ext4"
+path = "fuzz_targets/ext4.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xfs"
+path = "fuzz_targets/xfs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "props"
+path = "fuzz_targets/props.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "metadata"
+path = "fuzz_targets/metadata.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "filelist"
+path = "fuzz_targets/filelist.rs"
+test = false
+doc = false
+bench = false
+
+# These targets are built by `cargo fuzz` with nightly and a fuzzing runtime; they are not part of
+# the workspace, so an ordinary `cargo test --workspace` ignores them.
+[workspace]
+
+[[bin]]
+name = "fat"
+path = "fuzz_targets/fat.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "exfat"
+path = "fuzz_targets/exfat.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "query"
+path = "fuzz_targets/query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "protocol"
+path = "fuzz_targets/protocol.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http"
+path = "fuzz_targets/http.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "etp"
+path = "fuzz_targets/etp.rs"
+test = false
+doc = false
+bench = false

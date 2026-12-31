@@ -1,0 +1,42 @@
+.\" Made by tools/cli_docs.py from the program's own help.
+.TH EVERYWHERED 8 "" "Everywhere"
+.SH NAME
+everywhered \- file search service
+.SH SYNOPSIS
+.B everywhered
+[switches...]
+.SH DESCRIPTION
+Keeps the index of every file name on the machine, follows the changes, and answers the window and es, each account only with what it may see. systemd starts it as root; it opens the disks and then switches to an account of its own.
+.SH OPTIONS
+.TP
+.B \-\-config FILE
+the settings (default /etc/everywhere/everywhered.conf)
+.TP
+.B \-\-socket PATH
+where programs ask (default /run/everywhere/everywhere.sock)
+.TP
+.B \-\-state FOLDER
+where the index is saved (default /var/lib/everywhere)
+.TP
+.B \-\-user NAME
+the account it works as (default everywhere)
+.TP
+.B \-h, \-\-help
+print this list and exit
+.SH FILES
+.TP
+.I /etc/everywhere/everywhered.conf
+The settings, with what each one does.
+.TP
+.I /etc/everywhere/secrets.conf
+The passwords of the HTTP and ETP servers, as hashes; read by root only.
+.TP
+.I /var/lib/everywhere
+The saved index.
+.TP
+.I /run/everywhere/everywhere.sock
+Where programs ask.
+.SH SEE ALSO
+.BR es (1),
+.BR everywhere (1),
+.BR journalctl (1)

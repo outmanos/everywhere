@@ -1,0 +1,282 @@
+name: Packages
+
+# Builds the things a person installs: a Linux tarball, an Arch package (and the PKGBUILD for the AUR), and a Windows
+# installer. Run it by hand from the Actions tab ("Run workflow"), or by pushing a tag like v0.1.0. By hand it
+# only builds and uploads artifacts. A tag in the public repository also publishes a release with the packages, once all
+# of them were built and the Linux ones were installed.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version such as 1.0.0a (empty: a development version)"
+        default: ""
+      qt_version:
+        description: Qt version for the Windows build
+        default: "6.9.1"
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux tarball
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: rustup show
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq qt6-base-dev qt6-l10n-tools
+      - name: Version
+        id: v
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then ver="${GITHUB_REF_NAME#v}"
+          elif [ -n "$INPUT_VERSION" ]; then ver="$INPUT_VERSION"
+          else ver="0.0.0.r$(git rev-list --count HEAD).g$(git rev-parse --short HEAD)"; fi
+          [[ "$ver" =~ ^[0-9A-Za-z.]+$ ]] || { echo "bad version: $ver"; exit 1; }
+          echo "ver=$ver" >> "$GITHUB_OUTPUT"
+          echo "EVERYWHERE_VERSION=$ver" >> "$GITHUB_ENV"
+      - run: cargo build --release --locked -p everywhered -p es
+      - run: |
+          mkdir -p target/gui && cd target/gui
+          qmake6 ../../gui/everywhere-gui.pro
+          make -k -j"$(nproc)"
+      - run: python3 -I gui/translations/build_catalogs.py --lrelease /usr/lib/qt6/bin/lrelease --output target/gui/translations
+      - name: Assemble
+        run: |
+          name="everywhere-${{ steps.v.outputs.ver }}-linux-x86_64"
+          mkdir -p "dist/$name/bin" "dist/$name/packaging/linux"
+          cp target/release/everywhered target/release/es target/gui/everywhere "dist/$name/bin/"
+          # The interface translations beside the window; install.sh puts them in /usr/local/share/everywhere.
+          mkdir -p "dist/$name/bin/translations" && cp target/gui/translations/*.qm "dist/$name/bin/translations/"
+          cp -r packaging/linux/. "dist/$name/packaging/linux/"
+          mkdir -p "dist/$name/gui/resources" && cp gui/resources/everywhere-gradient.svg "dist/$name/gui/resources/"
+          cp LICENSE README.md "dist/$name/"
+          cat > "dist/$name/INSTALL.txt" <<'EOF'
+          Installs the service, es and the window into /usr/local and starts the service:
+
+              sudo GUI="$PWD/bin/everywhere" packaging/linux/install.sh bin
+
+          Remove it again with: sudo packaging/linux/uninstall.sh
+          Needs Qt 6 (qt6-base) and systemd on the machine.
+          EOF
+          tar -C dist -czf "$name.tar.gz" "$name"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-tarball
+          path: everywhere-*-linux-x86_64.tar.gz
+          retention-days: 30
+
+  arch:
+    name: Arch package
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Tools
+        run: pacman -Syu --noconfirm git cargo cmake python qt6-base qt6-tools kdecoration kcoreaddons kcolorscheme kconfig kwindowsystem kio namcap
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Version and source tarball
+        id: v
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then ver="${GITHUB_REF_NAME#v}"
+          elif [ -n "$INPUT_VERSION" ]; then ver="$INPUT_VERSION"
+          else ver="0.0.0.r$(git rev-list --count HEAD).g$(git rev-parse --short HEAD)"; fi
+          [[ "$ver" =~ ^[0-9A-Za-z.]+$ ]] || { echo "bad version: $ver"; exit 1; }
+          echo "ver=$ver" >> "$GITHUB_OUTPUT"
+          echo "EVERYWHERE_VERSION=$ver" >> "$GITHUB_ENV"
+          useradd -m builder
+          mkdir -p /home/builder/pkg/src-in /home/builder/pkg/out
+          git archive --prefix="everywhere-$ver/" -o "/home/builder/pkg/src-in/everywhere-$ver.tar.gz" HEAD
+          cp packaging/arch/PKGBUILD packaging/arch/everywhere.install /home/builder/pkg/
+          sed -i "s/^pkgver=.*/pkgver=$ver/" /home/builder/pkg/PKGBUILD
+          chown -R builder:builder /home/builder/pkg
+      - name: makepkg
+        run: |
+          su builder -c 'cd ~/pkg && SRCDEST=$PWD/src-in PKGDEST=$PWD/out makepkg -f --nodeps --noconfirm --skipchecksums'
+      - name: Check the package
+        run: |
+          cd /home/builder/pkg
+          ls -la out
+          pacman -Qlp out/*.pkg.tar.zst
+          namcap PKGBUILD || true
+          namcap out/*.pkg.tar.zst || true
+          su builder -c 'cd ~/pkg && makepkg --printsrcinfo > .SRCINFO'
+      - name: Collect
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/arch-out"
+          cp /home/builder/pkg/out/*.pkg.tar.zst /home/builder/pkg/PKGBUILD /home/builder/pkg/.SRCINFO \
+             /home/builder/pkg/everywhere.install "$GITHUB_WORKSPACE/arch-out/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arch-package
+          path: arch-out/
+          include-hidden-files: true
+          retention-days: 30
+
+  arch-install:
+    name: Install the Arch package
+    needs: arch
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: arch-package
+      - run: rm -f everywhere-debug-*.pkg.tar.zst && pacman -Syu --noconfirm && pacman -U --noconfirm ./everywhere-*.pkg.tar.zst
+      # No systemd runs in a container: the files, the account and the client are what can be checked.
+      - run: |
+          test -f /usr/lib/systemd/system/everywhere.service
+          systemd-sysusers
+          getent passwd everywhere
+          es -version
+
+  deb-rpm:
+    name: Debian and RPM packages
+    needs: linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-tarball
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq rpm
+      - name: Build
+        run: |
+          tar -xzf everywhere-*-linux-x86_64.tar.gz
+          dir="$(ls -d everywhere-*-linux-x86_64)"
+          ver="${dir#everywhere-}"; ver="${ver%-linux-x86_64}"
+          packaging/linux/make-packages.sh "$dir" "$ver" packages
+          dpkg-deb --info packages/*.deb
+          dpkg-deb --contents packages/*.deb
+          rpm -qpl packages/*.rpm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-rpm-packages
+          path: packages/*
+          retention-days: 30
+
+  deb-install:
+    name: Install the .deb (Debian)
+    needs: deb-rpm
+    runs-on: ubuntu-latest
+    container: debian:stable
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: deb-rpm-packages
+      - run: apt-get update -qq && apt-get install -y -qq ./everywhere_*_amd64.deb
+      # No systemd runs in a container: the files, the account and the client are what can be checked.
+      - run: |
+          test -f /usr/lib/systemd/system/everywhere.service
+          getent passwd everywhere
+          es -version
+
+  rpm-install:
+    name: Install the .rpm (Fedora)
+    needs: deb-rpm
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: deb-rpm-packages
+      - run: dnf install -y ./everywhere-*.rpm
+      - run: |
+          test -f /usr/lib/systemd/system/everywhere.service
+          getent passwd everywhere
+          es -version
+
+  windows:
+    name: Windows installer (alpha)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: rustup show
+      - name: Version
+        id: v
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then ver="${GITHUB_REF_NAME#v}"
+          elif [ -n "$INPUT_VERSION" ]; then ver="$INPUT_VERSION"
+          else ver="0.0.0.$(git rev-list --count HEAD)"; fi
+          [[ "$ver" =~ ^[0-9A-Za-z.]+$ ]] || { echo "bad version: $ver"; exit 1; }
+          echo "ver=$ver" >> "$GITHUB_OUTPUT"
+          echo "EVERYWHERE_VERSION=$ver" >> "$GITHUB_ENV"
+      - run: cargo build --release --locked -p es -p everywhered
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ inputs.qt_version || '6.9.1' }}
+          host: windows
+          target: desktop
+          arch: win64_mingw
+          tools: tools_mingw1310
+          cache: true
+      - name: Build the window
+        run: |
+          mkdir -p target/gui && cd target/gui
+          qmake ../../gui/everywhere-gui.pro "CONFIG+=release" "CONFIG-=debug_and_release"
+          mingw32-make -k -j"$(nproc)"
+      - name: Stage
+        run: |
+          mkdir -p stage
+          cp target/gui/release/everywhere.exe stage/ 2>/dev/null || cp target/gui/everywhere.exe stage/
+          cp target/release/{es,everywhered}.exe stage/
+          windeployqt --release --no-translations --no-opengl-sw stage/everywhere.exe
+          # The interface languages (AI-drafted, decision 0009), beside the program where the window looks first.
+          python -X utf8 gui/translations/build_catalogs.py --output target/catalogs --lrelease lrelease
+          mkdir -p stage/translations && cp target/catalogs/*.qm stage/translations/
+          ls -la stage stage/translations
+      - name: Installer
+        env:
+          MSYS2_ARG_CONV_EXCL: "*"
+        run: |
+          mkdir -p out
+          iscc="C:/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          [ -f "$iscc" ] || { choco install innosetup -y --no-progress; }
+          "$iscc" "/DStageDir=$(cygpath -w "$PWD/stage")" "/DAppVersion=${{ steps.v.outputs.ver }}" "/DOutputDir=$(cygpath -w "$PWD/out")" packaging/windows/everywhere.iss
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: out/Everywhere-Setup-*.exe
+          retention-days: 30
+
+  release:
+    name: Publish the release
+    if: startsWith(github.ref, 'refs/tags/v') && github.repository == 'outmanos/everywhere'
+    needs: [linux, arch, arch-install, deb-rpm, deb-install, rpm-install, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mkdir files
+          find artifacts -type f \( -name '*.pkg.tar.zst' -o -name '*.deb' -o -name '*.rpm' -o -name '*-linux-x86_64.tar.gz' -o -name '*.exe' \) ! -name 'everywhere-debug-*' -exec cp -t files {} +
+          ls -la files
+          [ "$(ls files | wc -l)" -eq 5 ] || { echo "five packages were expected"; exit 1; }
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Everywhere ${GITHUB_REF_NAME#v}" --generate-notes files/*

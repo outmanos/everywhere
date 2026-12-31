@@ -1,0 +1,7 @@
+post_install() {
+  echo ":: Start the service with: systemctl enable --now everywhere.service"
+}
+
+post_upgrade() {
+  echo ":: Restart the service to use the new version: systemctl restart everywhere.service"
+}

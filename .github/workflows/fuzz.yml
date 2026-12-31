@@ -1,0 +1,65 @@
+name: Fuzz
+
+# The parsers read untrusted volumes and media files. These runs are weekly (and on demand) rather
+# than on every pull request because a build with the sanitizer and a useful run take minutes.
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fuzz:
+    name: Parser fuzzers
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # The seed images are made by the real mkfs tools; props seeds come from ffmpeg, zip and a
+      # hand-written PDF.
+      - name: Install the tools that make the seeds
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq btrfs-progs e2fsprogs xfsprogs dosfstools exfatprogs ntfs-3g ffmpeg python3
+
+      - name: Install nightly and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal
+          cargo install --locked cargo-fuzz
+
+      # The images are kept long enough to check that each reads like its sparse seed.
+      - name: Make the seed corpora
+        working-directory: fuzz
+        run: |
+          sh make-corpus.sh
+          KEEP=1 sh make-images.sh
+          EVERYWHERE_SPARSE_IMAGES=corpus/tmp cargo test --lib
+          rm -rf corpus/tmp
+
+      # A crash stops the step, and the inputs are kept as an artifact below. The volume targets start
+      # from whole images stored sparse (fuzz/src/lib.rs) as well as from their first blocks.
+      - name: Run the fuzzers
+        run: SECONDS_EACH=120 bash fuzz/run-all.sh
+
+      # The SDK library's reader of the service's answer, built with libFuzzer and the sanitizers (clang is on the runner);
+      # its seeds are made by make-corpus.sh, which has no running service here and so leaves them to the harness.
+      - name: Fuzz the SDK library's parser
+        working-directory: fuzz
+        run: |
+          mkdir -p corpus/sdk artifacts/sdk
+          clang -g -O1 -fsanitize=fuzzer,address,undefined -DEVERYTHING_FUZZ -I../sdk/linux sdk_response.c -o sdk_response
+          ./sdk_response corpus/sdk -max_total_time=120 -timeout=10 -rss_limit_mb=2048 -max_len=60000 -artifact_prefix=artifacts/sdk/
+
+      - name: Keep what was found
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts/
+          if-no-files-found: ignore

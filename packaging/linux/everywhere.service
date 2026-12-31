@@ -1,0 +1,57 @@
+[Unit]
+Description=Everywhere file search service
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/everywhered
+Restart=on-failure
+RestartSec=5
+# The index is saved at the end, which takes seconds on a slow disk; some distributions allow only 10.
+TimeoutStopSec=90
+# A connection takes two or three; an account may have 128 of them.
+LimitNOFILE=16384
+
+# /run/everywhere: holds the client socket; removed when the service stops.
+RuntimeDirectory=everywhere
+
+# /var/lib/everywhere: the saved index. The service hands it to its own user at start;
+# mode 0700, because it lists every file name on the machine.
+StateDirectory=everywhere
+StateDirectoryMode=0700
+
+# The service starts as root only to open the disks, place its watches and bind the
+# socket, then switches to the `everywhere` user by itself and keeps a single
+# capability (CAP_DAC_READ_SEARCH). These settings limit what even the root phase can do.
+# Nothing here may hide part of the file tree (ProtectKernelModules, InaccessiblePaths,
+# PrivateTmp and the like): the service must see every path the way users do.
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH CAP_SETUID CAP_SETGID CAP_SETPCAP CAP_CHOWN
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+# AF_INET and AF_INET6 are for the optional search page (`http-port` in /etc/everywhere/everywhered.conf); the service
+# opens no network socket unless that is set.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+RestrictNamespaces=mnt
+ProtectHostname=yes
+KeyringMode=private
+UMask=0077
+# What a service usually calls, and what this one needs besides: its read-only view of a mount, and the watches, which name
+# a folder by its handle (without open_by_handle_at no change is followed, and nothing says so). Not among them: loading
+# modules, setting the clock, the kernel's log, reboot, swap, raw I/O ports, tracing, bpf.
+SystemCallFilter=@system-service mount umount2 fanotify_init fanotify_mark open_by_handle_at
+SystemCallFilter=~@keyring userfaultfd personality
+SystemCallErrorNumber=EPERM
+# Left out on purpose, though `systemd-analyze security` asks for them:
+#   ProtectClock      allows only the clock among the devices, so no drive could be read directly
+#   RestrictSUIDSGID  takes openat2 away, which refuses links on the way to a file that is opened
+#   ProtectKernelModules, ProtectKernelLogs, PrivateDevices, PrivateTmp, ProtectProc   hide paths
+
+[Install]
+WantedBy=multi-user.target

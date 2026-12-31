@@ -1,0 +1,594 @@
+.\" Made by tools/cli_docs.py from the program's own help.
+.TH EVERYWHERE 1 "" "Everywhere"
+.SH NAME
+everywhere \- file search window
+.SH SYNOPSIS
+.B everywhere
+[switches...] [search text]
+.SH DESCRIPTION
+The window of Everywhere: finds files and folders by name as you type. The switches have Everything's names and may be written with one dash or two.
+.SH OPTIONS
+.TP
+.B \-\-config <filename>
+Use this settings file for this run.
+.TP
+.B \-\-safe\-mode
+Show plain file and folder icons, without asking the shell for each type's icon.
+.TP
+.B \-\-no\-policy
+Ignore group policies (Everywhere reads none).
+.TP
+.B \-\-socket <path>
+Service socket.
+.TP
+.B \-\-import\-report <path[,drives]>
+Say what File > Import Everything Settings would find in this file or folder (with drives as E:=/mnt/music;...), and exit.
+.TP
+.B \-\-new\-window
+Open a window of its own instead of handing the search to the one already open.
+.TP
+.B \-\-zoom <percent>
+UI scale in percent for this run, 75 to 200.
+.TP
+.B \-\-language <id>
+Language for this run, by language id such as en or de.
+.TP
+.B \-\-question\-mark
+Show this command line help.
+.TP
+.B \-\-wait
+Wait for the running window to exit before returning.
+.TP
+.B \-\-first\-instance
+Only start the window if none is running already.
+.TP
+.B \-\-no\-first\-instance
+Only give the request to a window that is already running.
+.TP
+.B \-\-instance <name>
+Use this name for the running window (the default is one per user).
+.TP
+.B \-s, \-\-search, \-\-query, \-\-search\-star, \-\-s\-star
+xt>                                                Given more than once, each is a tab.
+.TP
+.B \-\-filter <name>
+Choose a filter by name.
+.TP
+.B \-\-sort <property>
+Sort by a property, e.g. size\-descending.
+.TP
+.B \-i, \-\-case
+Match case.
+.TP
+.B \-\-nocase, \-\-no\-case
+Ignore case.
+.TP
+.B \-\-regex
+Search with regular expressions.
+.TP
+.B \-\-noregex, \-\-no\-regex
+Plain text search.
+.TP
+.B \-\-matchpath, \-\-match\-path
+Match the full path.
+.TP
+.B \-\-nomatchpath, \-\-no\-match\-path
+Match names only.
+.TP
+.B \-\-ww, \-\-wholeword, \-\-whole\-word, \-\-whole\-words
+Match whole words.
+.TP
+.B \-\-nowholeword, \-\-no\-whole\-word, \-\-no\-whole\-words
+Match parts of words.
+.PP
+\-\-no\-ww
+.TP
+.B \-\-new\-tab
+Open the search in a new tab.
+.TP
+.B \-\-details
+Show results in the detailed list.
+.TP
+.B \-\-thumbnails
+Show results as thumbnails.
+.TP
+.B \-\-thumbnail\-size <size>
+Thumbnail size in pixels, 32 to 256.
+.TP
+.B \-\-diacritics
+Match diacritics.
+.TP
+.B \-\-no\-diacritics
+Ignore diacritics.
+.TP
+.B \-\-prefix
+Match the start of words.
+.TP
+.B \-\-no\-prefix
+Do not match the start of words.
+.TP
+.B \-\-suffix
+Match the end of words.
+.TP
+.B \-\-no\-suffix
+Do not match the end of words.
+.TP
+.B \-\-ignore\-punctuation
+Ignore punctuation.
+.TP
+.B \-\-no\-ignore\-punctuation
+Do not ignore punctuation.
+.TP
+.B \-\-ignore\-whitespace
+Ignore white\-space.
+.TP
+.B \-\-no\-ignore\-whitespace
+Do not ignore white\-space.
+.TP
+.B \-\-sort\-ascending
+Sort in ascending order.
+.TP
+.B \-\-sort\-descending
+Sort in descending order.
+.TP
+.B \-\-sort\-mix
+Mix files and folders in one order.
+.TP
+.B \-\-no\-sort\-mix
+Keep files and folders apart.
+.TP
+.B \-\-secondary\-sort <value>
+Sort results equal in the first property by this one.
+.TP
+.B \-\-tertiary\-sort <value>
+Sort results equal in both by this one.
+.TP
+.B \-\-secondary\-sort\-ascending
+Order the second sort from lowest to highest.
+.TP
+.B \-\-secondary\-sort\-descending
+Order the second sort from highest to lowest.
+.TP
+.B \-\-tertiary\-sort\-ascending
+Order the third sort from lowest to highest.
+.TP
+.B \-\-tertiary\-sort\-descending
+Order the third sort from highest to lowest.
+.TP
+.B \-\-columns <value>
+Set the result columns by property name, comma separated.
+.TP
+.B \-\-add\-columns <value>
+Add result columns by property name, comma separated.
+.TP
+.B \-\-remove\-columns <value>
+Remove result columns by property name, comma separated.
+.TP
+.B \-\-enable\-result\-omissions
+Hide the omitted results.
+.TP
+.B \-\-disable\-result\-omissions
+Show the omitted results.
+.TP
+.B \-\-enable\-temp\-result\-omissions
+Hide the temporarily omitted results.
+.TP
+.B \-\-disable\-temp\-result\-omissions
+Show the temporarily omitted results.
+.TP
+.B \-\-home
+Open the home search.
+.TP
+.B \-\-bookmark <value>
+Open the bookmark with this name.
+.TP
+.B \-\-filelist <value>
+Open the file list with this filename.
+.TP
+.B \-\-no\-new\-window
+Use the open window (the default).
+.TP
+.B \-\-no\-new\-tab
+Use the current tab (the default).
+.TP
+.B \-\-close
+Close the window.
+.TP
+.B \-\-exit
+Exit the running program.
+.TP
+.B \-\-toggle\-window
+Show the window, or hide it when it is already in front.
+.TP
+.B \-\-minimize
+Minimize the window.
+.TP
+.B \-\-unminimize
+Restore the window.
+.TP
+.B \-\-maximize
+Maximize the window.
+.TP
+.B \-\-no\-maximize
+Restore the window.
+.TP
+.B \-\-fullscreen
+Full screen.
+.TP
+.B \-\-no\-fullscreen
+Leave full screen.
+.TP
+.B \-\-fullscreen\-menu
+Show the menu in full screen.
+.TP
+.B \-\-no\-fullscreen\-menu
+Hide the menu in full screen.
+.TP
+.B \-\-on\-top
+Keep the window on top.
+.TP
+.B \-\-no\-on\-top
+Do not keep the window on top.
+.TP
+.B \-x <value>
+Window position, in pixels.
+.TP
+.B \-y <value>
+Window position, in pixels.
+.TP
+.B \-\-width <value>
+Window width, in pixels.
+.TP
+.B \-\-height <value>
+Window height, in pixels.
+.TP
+.B \-\-menu
+Show the menu.
+.TP
+.B \-\-no\-menu
+Hide the menu.
+.TP
+.B \-\-status\-bar
+Show the status bar.
+.TP
+.B \-\-no\-status\-bar
+Hide the status bar.
+.TP
+.B \-\-filter\-bar
+Show the filter box.
+.TP
+.B \-\-no\-filter\-bar
+Hide the filter box.
+.TP
+.B \-\-preview
+Show the preview pane, with the first result in it.
+.TP
+.B \-\-no\-preview
+Hide the preview.
+.TP
+.B \-\-filters\-sidebar
+Show the filters sidebar.
+.TP
+.B \-\-no\-filters\-sidebar
+Hide the filters sidebar.
+.TP
+.B \-\-bookmarks\-sidebar
+Show the bookmarks sidebar.
+.TP
+.B \-\-no\-bookmarks\-sidebar
+Hide the bookmarks sidebar.
+.TP
+.B \-\-focus\-search
+Focus the search box.
+.TP
+.B \-\-focus\-results
+Focus the result list.
+.TP
+.B \-\-select\-top\-result
+Select the first result.
+.TP
+.B \-\-select\-bottom\-result
+Select the last result.
+.TP
+.B \-\-select\-random\-result
+Select a result at random.
+.TP
+.B \-\-select <value>
+Select the result with this name.
+.TP
+.B \-\-select\-most\-run\-result
+Select the result that has been opened most often.
+.TP
+.B \-\-select\-last\-run\-result
+Select the result that was opened last.
+.TP
+.B \-\-close\-all
+Close all windows of the running program.
+.TP
+.B \-\-minimize\-all
+Minimize all windows of the running program.
+.TP
+.B \-\-unminimize\-all
+Restore all windows of the running program.
+.TP
+.B \-\-new\-tab\-position <value>
+Insert the new tab at this zero\-based position.
+.TP
+.B \-\-folders\-sidebar
+Show the folders sidebar.
+.TP
+.B \-\-no\-folders\-sidebar
+Hide the folders sidebar.
+.TP
+.B \-\-explore <value>
+Select this folder in the folders sidebar and show what is in it.
+.TP
+.B \-\-explore\-parent <value>
+Select the folder this path is in, in the folders sidebar.
+.TP
+.B \-\-explore\-expand
+Expand the folder selected in the folders sidebar.
+.TP
+.B \-\-filelist\-editor
+Show the file list editor.
+.TP
+.B \-\-edit <value>
+Open this file list in the file list editor.
+.TP
+.B \-\-restore\-previous\-session
+Restore the tabs of the last run.
+.TP
+.B \-\-restore\-session <value>
+Restore the tabs of a session from this session JSON file (Everything's Session.json).
+.TP
+.B \-\-is\-relaunch\-command
+Do what a click on the taskbar button does: show the window.
+.TP
+.B \-\-command <value>
+Run the command with this id, as Options > Keyboard lists it (such as File/New Tab), or with one of Everything's numeric command ids.
+.TP
+.B \-\-restart
+Restart the running program.
+.TP
+.B \-\-local
+Search the local index: leave a file list or an ETP server.
+.TP
+.B \-\-debug
+Show the debug console.
+.TP
+.B \-\-verbose
+Keep debug messages too.
+.TP
+.B \-\-debug\-log
+Write the debug messages to Everywhere Debug Log.txt in the user's cache folder (on Windows, the temporary folder).
+.TP
+.B \-\-monitor\-pause
+Pause updating the results.
+.TP
+.B \-\-monitor\-resume
+Resume updating the results.
+.TP
+.B \-\-monitor\-stop
+Stop updating the results.
+.TP
+.B \-\-monitor\-start
+Start updating the results again.
+.TP
+.B \-\-rescan\-all
+Rescan every index.
+.TP
+.B \-\-reindex
+Rebuild the index: rescan everything.
+.TP
+.B \-\-connect <value>
+Connect to an ETP server: [user[:password]@]host[:por t].
+.TP
+.B \-\-drive\-links
+ETP results link to the server's own paths, such as C: drive paths.
+.TP
+.B \-\-ftp\-links
+ETP results link to the server through FTP (the default).
+.TP
+.B \-\-server\-share\-links
+ETP results link to the server's Windows shares named after the drive (\e\eServer\eC).
+.TP
+.B \-\-admin\-server\-share\-links
+ETP results link to the server's administrative drive shares (\e\eServer\eC$).
+.TP
+.B \-\-explore\-sub\-folders
+The folders sidebar searches the selected folder and its subfolders.
+.TP
+.B \-\-no\-explore\-sub\-folders
+The folders sidebar searches only what is directly in the selected folder.
+.TP
+.B \-\-folders\-sidebar\-subfolders
+The folders sidebar searches the selected folder and its subfolders.
+.TP
+.B \-\-no\-folders\-sidebar\-subfolders
+The folders sidebar searches only what is directly in the selected folder.
+.TP
+.B \-\-enable\-update\-notification
+Check for a newer release when the program starts.
+.TP
+.B \-\-disable\-update\-notification
+Do not check for a newer release when the program starts.
+.TP
+.B \-\-add\-folder <value>
+Add this folder to the index.
+.TP
+.B \-\-folders <value>
+Set the indexed folders: paths separated by semicolons.
+.TP
+.B \-\-add\-filelist <value>
+Add this file list to the index.
+.TP
+.B \-\-filelists <value>
+Set the indexed file lists: paths separated by semicolons.
+.TP
+.B \-\-add\-network\-index <value>
+Add a network index: [username:password@]host[:p ort].
+.TP
+.B \-\-network\-indexes <value>
+Set the network indexes, separated by semicolons.
+.TP
+.B \-\-add\-property <value>
+Add a property (or several, separated by semicolons) to the indexed properties.
+.TP
+.B \-\-properties <value>
+Set the indexed properties: names separated by semicolons.
+.TP
+.B \-\-add\-exclude\-folder <value>
+Keep this folder out of the index.
+.TP
+.B \-\-exclude\-folders <value>
+Set the folders kept out of the index, separated by semicolons.
+.TP
+.B \-\-enable\-auto\-index\-fat\-volumes
+Index FAT volumes as they appear.
+.TP
+.B \-\-disable\-auto\-index\-fat\-volumes
+Do not index FAT volumes as they appear.
+.TP
+.B \-\-add\-volume <value>
+Add this volume to the index; new volumes are no longer added on their own.
+.TP
+.B \-\-volumes <value>
+Set the indexed volumes, separated by semicolons; new volumes are no longer added on their own.
+.TP
+.B \-\-no\-auto\-index
+Do not add new volumes to the index on their own.
+.TP
+.B \-\-choose\-volumes
+Do not add new volumes to the index on their own.
+.TP
+.B \-\-rescan <value>
+Rescan the index that holds this path.
+.TP
+.B \-\-save\-db
+Save what the index keeps in memory to disk.
+.TP
+.B \-\-save\-db\-now
+Save what the index keeps in memory to disk.
+.TP
+.B \-\-create\-usn\-journal <value>
+Create a USN journal: volume, maximum size and allocation delta in bytes.
+.TP
+.B \-\-delete\-usn\-journal <value>
+Delete the USN journal of this volume.
+.TP
+.B \-\-rename <value>
+Show the Advanced Rename dialog with these files.
+.TP
+.B \-\-copyto <value>
+Show the Advanced Copy To dialog with these files.
+.TP
+.B \-\-moveto <value>
+Show the Advanced Move To dialog with these files.
+.TP
+.B \-\-rename\-list <value>
+Show the Advanced Rename dialog with the files this text file lists, one per line.
+.TP
+.B \-\-copy\-to\-list <value>
+Show the Advanced Copy To dialog with the files this text file lists, one per line.
+.TP
+.B \-\-move\-to\-list <value>
+Show the Advanced Move To dialog with the files this text file lists, one per line.
+.TP
+.B \-\-filename <path>
+Search for this file, or inside this folder.
+.TP
+.B \-\-path, \-p <path>
+Search in this location.
+.TP
+.B \-\-parent\-path <path>
+Search in the parent of this location.
+.TP
+.B \-\-parent <path>
+Search directly in this location.
+.TP
+.B \-\-name\-part <filename>
+Search for the name part of this file name.
+.TP
+.B \-\-stem <filename>
+Search for files with the stem of this file name.
+.TP
+.B \-\-extension <filename>
+Search for files with the extension of this file name.
+.TP
+.B \-\-url <url>
+Search for what an es: URL names.
+.TP
+.B \-\-install\-folder\-context\-menu
+Add or remove Everywhere's folder context menu for this user.
+.TP
+.B \-\-install\-current\-user\-folder\-context\-menu
+Add or remove Everywhere's folder context menu for this user.
+.TP
+.B \-\-uninstall\-folder\-context\-menu
+Add or remove Everywhere's folder context menu for this user.
+.TP
+.B \-\-uninstall\-current\-user\-folder\-context\-menu
+Add or remove Everywhere's folder context menu for this user.
+.TP
+.B \-\-install\-url\-protocol
+Add or remove Everywhere's url protocol for this user.
+.TP
+.B \-\-install\-current\-user\-url\-protocol
+Add or remove Everywhere's url protocol for this user.
+.TP
+.B \-\-uninstall\-url\-protocol
+Add or remove Everywhere's url protocol for this user.
+.TP
+.B \-\-uninstall\-current\-user\-url\-protocol
+Add or remove Everywhere's url protocol for this user.
+.TP
+.B \-\-install\-efu\-association
+Add or remove Everywhere's efu association for this user.
+.TP
+.B \-\-install\-current\-user\-efu\-association
+Add or remove Everywhere's efu association for this user.
+.TP
+.B \-\-uninstall\-efu\-association
+Add or remove Everywhere's efu association for this user.
+.TP
+.B \-\-uninstall\-current\-user\-efu\-association
+Add or remove Everywhere's efu association for this user.
+.TP
+.B \-\-install\-start\-menu\-shortcuts
+Add or remove Everywhere's start menu shortcuts for this user.
+.TP
+.B \-\-install\-current\-user\-start\-menu\-shortcuts
+Add or remove Everywhere's start menu shortcuts for this user.
+.TP
+.B \-\-uninstall\-start\-menu\-shortcuts
+Add or remove Everywhere's start menu shortcuts for this user.
+.TP
+.B \-\-uninstall\-current\-user\-start\-menu\-shortcuts
+Add or remove Everywhere's start menu shortcuts for this user.
+.TP
+.B \-\-install\-desktop\-shortcut
+Add or remove Everywhere's desktop shortcut for this user.
+.TP
+.B \-\-install\-current\-user\-desktop\-shortcut
+Add or remove Everywhere's desktop shortcut for this user.
+.TP
+.B \-\-uninstall\-desktop\-shortcut
+Add or remove Everywhere's desktop shortcut for this user.
+.TP
+.B \-\-uninstall\-current\-user\-desktop\-shortcut
+Add or remove Everywhere's desktop shortcut for this user.
+.TP
+.B \-\-install\-run\-on\-system\-startup
+Add or remove Everywhere's run on system startup for this user.
+.TP
+.B \-\-install\-current\-user\-run\-on\-system\-startup
+Add or remove Everywhere's run on system startup for this user.
+.TP
+.B \-\-uninstall\-run\-on\-system\-startup
+Add or remove Everywhere's run on system startup for this user.
+.TP
+.B \-\-uninstall\-current\-user\-run\-on\-system\-startup
+Add or remove Everywhere's run on system startup for this user.
+.SH SEE ALSO
+.BR es (1),
+.BR everywhered (8)

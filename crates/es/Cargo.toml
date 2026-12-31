@@ -1,0 +1,15 @@
+[package]
+name = "es"
+description = "Everywhere command line client, switch-compatible with voidtools ES"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+everywhere-core = { path = "../everywhere-core" }
+everywhere-sys = { path = "../everywhere-sys" }
+
+[lints]
+workspace = true

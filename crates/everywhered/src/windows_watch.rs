@@ -1,0 +1,369 @@
+//! Live updates for a Windows folder index that this process owns.
+//!
+//! `ReadDirectoryChangesW` reports every change below the indexed root, so the backend can apply
+//! what happened instead of reading the whole tree again. A snapshot fetched from the service or a
+//! helper is not watched: that process holds the scan, and its protocol carries whole snapshots only.
+//!
+//! A whole volume whose USN journal this process may read (one running as administrator, or through the service in the
+//! Service mode) is followed through the journal instead, as Everything does: it does not overflow, and it holds what changed while the backend was not
+//! running, so a restart replays that instead of reading the drive again.
+
+use std::collections::HashMap;
+use std::os::windows::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use everywhere_core::{Change, FLAG_DIR, FLAG_SYMLINK, Perm, Stamps, WalkOptions};
+use everywhere_sys::{ADDED, MODIFIED, REMOVED, RENAMED_FROM, RENAMED_TO, RecursiveWatch};
+
+use crate::standalone::{FolderIndex, parent_is_listable};
+use crate::usn::Position;
+
+/// One watch per indexed root, so changes are found however soon they happen.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn start(state: &Arc<FolderIndex>) {
+    start_from(state, None);
+}
+
+/// The same, with the journal positions a restart replays from (`FolderIndex::resume_positions`); a followed volume
+/// without one starts at the journal's end.
+pub(crate) fn start_from(
+    state: &Arc<FolderIndex>,
+    resume: Option<&std::collections::BTreeMap<String, Position>>,
+) {
+    for root in state.watch_roots() {
+        let state = Arc::clone(state);
+        let followed = crate::usn::drive_of_root(&root).and_then(|drive| {
+            let journal = state.journal_query(&drive).ok()??;
+            let from = resume
+                .and_then(|r| r.get(&drive))
+                .filter(|p| p.id == journal.id)
+                .map_or(journal.next_usn, |p| p.next);
+            Some((drive, Position { id: journal.id, next: from }))
+        });
+        let spawned =
+            std::thread::Builder::new().name("everywhere-watch".into()).spawn(move || match followed {
+                Some((drive, from)) => follow(state, root, drive, from),
+                None => run(state, root),
+            });
+        if let Err(error) = spawned {
+            eprintln!("everywhere: live updates are off: {error}");
+        }
+    }
+}
+
+fn run(state: Arc<FolderIndex>, root: PathBuf) {
+    let setting = state.watch_setting(&root);
+    let watch = match RecursiveWatch::with_buffer(&root, setting.buffer_kb as usize * 1024) {
+        Ok(watch) => watch,
+        Err(error) => {
+            eprintln!("everywhere: no live updates for {}: {error}", root.display());
+            return;
+        }
+    };
+    // Removals of the last moments: a move to another folder is reported as a removal and an addition, often in two
+    // batches.
+    let mut removed: Vec<(std::time::Instant, PathBuf)> = Vec::new();
+    loop {
+        match watch.next() {
+            // The buffer filled before it was read: what changed is not known. Read the tree again, or (Rescan on full
+            // buffer off) say so and go on.
+            Ok(batch) if batch.is_empty() => {
+                if setting.rescan_on_full {
+                    eprintln!(
+                        "everywhere: the change buffer of {} was full; reading it again",
+                        root.display()
+                    );
+                    state.rescan();
+                } else {
+                    eprintln!(
+                        "everywhere: the change buffer of {} was full; some changes were missed",
+                        root.display()
+                    );
+                }
+            }
+            Ok(batch) => {
+                let mut changes = Vec::new();
+                // One listability test per folder for the whole batch.
+                let mut listed = HashMap::new();
+                // A rename comes as the old name, then at once the new one; a move to another folder as the removal of
+                // the old path and, a moment later (after changes to the folders, maybe in the next batch), the
+                // addition of the same name elsewhere. Either pair is one entry in the journal.
+                let mut renames = Vec::new();
+                let mut from: Option<PathBuf> = None;
+                removed.retain(|(when, _)| when.elapsed() < Duration::from_secs(2));
+                for (action, path) in batch {
+                    match action {
+                        RENAMED_FROM => from = Some(path.clone()),
+                        RENAMED_TO => {
+                            if let Some(old) = from.take() {
+                                renames.push((index_path(&old), index_path(&path)));
+                            }
+                        }
+                        REMOVED => removed.push((std::time::Instant::now(), path.clone())),
+                        ADDED => {
+                            if let Some(at) = removed.iter().rposition(|(_, old)| {
+                                old.file_name() == path.file_name() && old.parent() != path.parent()
+                            }) {
+                                renames.push((index_path(&removed.remove(at).1), index_path(&path)));
+                            }
+                        }
+                        _ => {}
+                    }
+                    changes.extend(changes_for(action, &path, &mut listed));
+                }
+                if !changes.is_empty() {
+                    state.apply_live_moved(changes, renames);
+                }
+            }
+            Err(error) => {
+                // A failure or an overflowed buffer means the index can no longer be trusted.
+                eprintln!(
+                    "everywhere: change notifications for {} stopped: {error}; reading the tree again",
+                    root.display()
+                );
+                state.rescan();
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        }
+    }
+}
+
+/// Follows a volume's journal from `from`, turning what it records into changes. When the journal goes away or is made
+/// again, the folders are watched instead; when it lost records not yet read, the drive is read again.
+fn follow(state: Arc<FolderIndex>, root: PathBuf, drive: String, from: Position) {
+    let mut next = from.next;
+    let mut said = false;
+    loop {
+        let journal = match state.journal_query(&drive) {
+            Ok(Some(journal)) if journal.id == from.id => journal,
+            // The service may be restarting (an update): wait for it rather than read the drive again.
+            Err(error) if state.journal_via_service() => {
+                if !said {
+                    eprintln!(
+                        "everywhere: the USN journal of {drive} could not be asked of the service: {error}"
+                    );
+                    said = true;
+                }
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+            other => {
+                eprintln!(
+                    "everywhere: the USN journal of {drive} changed ({other:?}); watching the folders instead"
+                );
+                state.rescan();
+                return run(state, root);
+            }
+        };
+        said = false;
+        if next < journal.first_usn {
+            eprintln!(
+                "everywhere: the USN journal of {drive} dropped changes not yet read; reading the drive again"
+            );
+            state.rescan();
+            next = journal.next_usn;
+        }
+        if next >= journal.next_usn {
+            std::thread::sleep(Duration::from_millis(250));
+            continue;
+        }
+        match state.journal_read(&drive, &journal, next, 50_000) {
+            Ok(batch) => {
+                let mut changes = Vec::new();
+                let mut listed = HashMap::new();
+                for (made, path) in &batch.changes {
+                    changes.extend(changes_for(if *made { ADDED } else { MODIFIED }, path, &mut listed));
+                }
+                let renames =
+                    batch.renames.iter().map(|(old, new)| (index_path(old), index_path(new))).collect();
+                let changed = !changes.is_empty();
+                if changed {
+                    state.apply_live_moved(changes, renames);
+                }
+                next = batch.after;
+                // After the batch is applied, so a save never keeps a position ahead of the index.
+                state.usn_applied(&drive, Position { id: journal.id, next }, changed);
+                if !batch.read_any {
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
+            Err(error) => {
+                eprintln!("everywhere: the USN journal of {drive} could not be read: {error}");
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        }
+    }
+}
+
+/// What a rescan of `root` finds different from `index`, as changes: entries made, changed (size, date or
+/// attributes) or gone. A folder not in the index is read whole. With `fast`, a folder whose date is the one the index
+/// has is not read again (its own entries are kept as they are), though the folders inside it are still looked at.
+pub(crate) fn rescan_changes(root: &Path, index: &everywhere_core::Index, fast: bool) -> Vec<Change> {
+    let mut key = index_path(root);
+    if key.len() > 3 && key.ends_with(b"/") {
+        key.pop();
+    }
+    if key.len() == 2 {
+        key.push(b'/');
+    }
+    let mut changes = Vec::new();
+    let mut listed = HashMap::new();
+    let Some(top) = index.find_paths(&[key.as_slice()]).pop().flatten() else {
+        return changes_for(ADDED, root, &mut listed);
+    };
+    let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+    for id in 0..index.len() as u32 {
+        if !index.is_deleted(id)
+            && let Some(parent) = index.parent(id)
+        {
+            children.entry(parent).or_default().push(id);
+        }
+    }
+    let followed = |id: u32| index.is_dir(id) && index.flags(id) & FLAG_SYMLINK == 0;
+    let mut folders = vec![top];
+    while let Some(folder) = folders.pop() {
+        let path = PathBuf::from(String::from_utf8_lossy(&index.path_bytes(folder)).replace('/', "\\"));
+        let kids = children.remove(&folder).unwrap_or_default();
+        let metadata = std::fs::symlink_metadata(&path);
+        if fast && metadata.as_ref().is_ok_and(|m| m.last_write_time() as i64 == index.mtime(folder)) {
+            folders.extend(kids.into_iter().filter(|&k| followed(k)));
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&path) else {
+            if metadata.is_err() {
+                changes.push(Change::Remove { path: slashed(index.path_bytes(folder)) });
+            }
+            continue;
+        };
+        // The folder itself, for its new date.
+        if let Ok(m) = &metadata
+            && m.last_write_time() as i64 != index.mtime(folder)
+        {
+            changes.push(upsert(&path, m));
+        }
+        let mut known: HashMap<String, u32> =
+            kids.iter().map(|&k| (String::from_utf8_lossy(index.name(k)).to_lowercase(), k)).collect();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            let path = entry.path();
+            match known.remove(&name) {
+                Some(id) => {
+                    let Ok(m) = std::fs::symlink_metadata(&path) else { continue };
+                    let size = if m.file_attributes() & 0x10 != 0 { 0 } else { m.len() };
+                    if size != index.size(id)
+                        || m.last_write_time() as i64 != index.mtime(id)
+                        || m.file_attributes() != index.attributes(id)
+                    {
+                        changes.push(upsert(&path, &m));
+                    }
+                    if followed(id) {
+                        folders.push(id);
+                    }
+                }
+                None => changes.extend(changes_for(ADDED, &path, &mut listed)),
+            }
+        }
+        changes.extend(known.into_values().map(|id| Change::Remove { path: slashed(index.path_bytes(id)) }));
+    }
+    changes
+}
+
+/// The changes one notification stands for: what the path is now, or that it is gone. A directory
+/// that was created or moved in gets its contents read too, since nothing described them.
+fn changes_for(action: u32, path: &Path, listed: &mut HashMap<PathBuf, bool>) -> Vec<Change> {
+    let mut changes = Vec::new();
+    let metadata = std::fs::symlink_metadata(path);
+    let mut read_tree = false;
+    match &metadata {
+        Ok(metadata) => {
+            // The system reports every change on the volume; a name whose folder this user cannot
+            // list was not in the index and must not enter it.
+            if !parent_listed(path, listed) {
+                return changes;
+            }
+            changes.push(upsert(path, metadata));
+            let reparse = metadata.file_attributes() & 0x400 != 0;
+            read_tree = metadata.is_dir() && !reparse && matches!(action, ADDED | RENAMED_TO);
+        }
+        Err(_) => changes.push(Change::Remove { path: index_path(path) }),
+    }
+    if read_tree && let Ok((tree, _)) = everywhere_core::walk(path, &WalkOptions::default()) {
+        // `mklink /J` makes a folder and then makes it a junction: one that became a reparse point while it was read
+        // was read through, so what was read is dropped and the junction is taken as it is now.
+        if let Ok(now) = std::fs::symlink_metadata(path)
+            && now.file_attributes() & 0x400 != 0
+        {
+            changes.clear();
+            changes.push(upsert(path, &now));
+            return changes;
+        }
+        for id in 1..tree.len() as u32 {
+            changes.push(Change::Upsert {
+                path: tree
+                    .path_bytes(id)
+                    .into_iter()
+                    .map(|byte| if byte == b'\\' { b'/' } else { byte })
+                    .collect(),
+                size: tree.size(id),
+                mtime: tree.mtime(id),
+                flags: tree.flags(id),
+                perm: tree.perm(id),
+                stamps: tree.stamps(id),
+            });
+        }
+    }
+    changes
+}
+
+/// Whether the folder holding `path` can be listed, remembered for the rest of the batch.
+fn parent_listed(path: &Path, cache: &mut HashMap<PathBuf, bool>) -> bool {
+    match path.parent() {
+        Some(parent) => *cache.entry(parent.to_path_buf()).or_insert_with(|| parent_is_listable(path)),
+        None => true,
+    }
+}
+
+/// The index keeps paths separated by `/`, with the root written that way too; the system reports
+/// backslashes, and a Windows name cannot contain one, so the swap is safe.
+fn index_path(path: &Path) -> Vec<u8> {
+    path.as_os_str().as_encoded_bytes().iter().map(|&byte| if byte == b'\\' { b'/' } else { byte }).collect()
+}
+
+fn upsert(path: &Path, metadata: &std::fs::Metadata) -> Change {
+    let mut flags = 0;
+    // A junction or mount point is a reparse point; Rust calls it a symlink and not a directory, but
+    // the DIRECTORY attribute is what Everything and `folder:` use. It is not entered below.
+    let directory = metadata.file_attributes() & 0x10 != 0;
+    if directory {
+        flags |= FLAG_DIR;
+    }
+    if metadata.file_type().is_symlink() || metadata.file_attributes() & 0x400 != 0 {
+        flags |= FLAG_SYMLINK;
+    }
+    Change::Upsert {
+        path: index_path(path),
+        size: if directory { 0 } else { metadata.len() },
+        mtime: metadata.last_write_time() as i64,
+        flags,
+        perm: Perm::OPEN,
+        stamps: Stamps {
+            created: metadata.creation_time() as i64,
+            accessed: metadata.last_access_time() as i64,
+            changed: 0,
+            attrs: metadata.file_attributes(),
+            recent: 0,
+        },
+    }
+}
+
+/// An index path as the changes carry it: `/` between names (the index joins them with `\` on Windows).
+fn slashed(mut path: Vec<u8>) -> Vec<u8> {
+    for byte in &mut path {
+        if *byte == b'\\' {
+            *byte = b'/';
+        }
+    }
+    path
+}

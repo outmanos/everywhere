@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.16)
+project(everywhere_kde_integration LANGUAGES CXX)
+find_package(Qt6 REQUIRED COMPONENTS Widgets)
+find_package(KF6KIO REQUIRED)
+add_executable(everywhere-search-in search-in.cpp)
+target_compile_features(everywhere-search-in PRIVATE cxx_std_17)
+target_compile_options(everywhere-search-in PRIVATE -Wall -Wextra -Werror)
+target_link_libraries(everywhere-search-in PRIVATE Qt6::Widgets KF6::KIOCore)

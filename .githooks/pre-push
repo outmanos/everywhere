@@ -1,0 +1,56 @@
+#!/bin/sh
+# Runs the checks CI runs before commits leave this machine (the full lints and builds run before a pull
+# request, not after every commit). Turned on per clone with:
+#   git config core.hooksPath .githooks
+# Rust files changed since the remote branch: cargo fmt --check and clippy with warnings as errors.
+# GUI files: the dev profile builds (target/gui-dev; on Windows with Qt 6.9.1 MinGW at the usual paths).
+# Translations: the catalogs build, when lrelease is found.
+# It checks the working tree as it is.
+set -u
+root=$(git rev-parse --show-toplevel) || exit 1
+cd "$root" || exit 1
+# What the push sends: every file changed between the remote branch and HEAD.
+upstream=$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || echo origin/main)
+staged=$(git diff --name-only --diff-filter=ACMR "$upstream"...HEAD 2>/dev/null)
+[ -z "$staged" ] && exit 0
+touches() { printf '%s\n' "$staged" | grep -Eq "$1"; }
+fail() { printf '\npre-push: %s\n' "$1" >&2; exit 1; }
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) windows=1 ;; *) windows=0 ;; esac
+[ -d "$HOME/.cargo/bin" ] && PATH="$HOME/.cargo/bin:$PATH"
+
+if touches '\.rs$|(^|/)Cargo\.(toml|lock)$'; then
+    echo "pre-push: cargo fmt --check"
+    cargo fmt --check || fail "run cargo fmt"
+    echo "pre-push: cargo clippy"
+    cargo clippy --quiet --workspace --all-targets -- -D warnings || fail "clippy found problems"
+fi
+
+if touches '^gui/'; then
+    echo "pre-push: GUI dev build"
+    mkdir -p target/gui-dev
+    if [ "$windows" = 1 ]; then
+        PATH="/c/Qt/6.9.1/mingw_64/bin:/c/Qt/Tools/mingw1310_64/bin:$PATH"
+        (cd target/gui-dev && { [ -f Makefile ] || qmake ../../gui/everywhere-gui.pro -spec win32-g++ EVERYWHERE_PROFILE=dev; } &&
+            mingw32-make -j"$(nproc 2>/dev/null || echo 8)" >/dev/null) || fail "the GUI does not build"
+    else
+        qmake=$(command -v qmake6 || command -v qmake) || fail "qmake6 not found"
+        (cd target/gui-dev && { [ -f Makefile ] || "$qmake" ../../gui/everywhere-gui.pro EVERYWHERE_PROFILE=dev; } &&
+            make -j"$(nproc)" >/dev/null) || fail "the GUI does not build"
+    fi
+fi
+
+if touches '^gui/translations/'; then
+    python=
+    for candidate in python3 python py; do
+        # The Windows Store places a python3 that only offers to install Python; take the first that runs.
+        if command -v "$candidate" >/dev/null && "$candidate" -c pass >/dev/null 2>&1; then python=$candidate; break; fi
+    done
+    if [ -n "$python" ] && { command -v lrelease >/dev/null || command -v lrelease6 >/dev/null || [ -x /c/Qt/6.9.1/mingw_64/bin/lrelease.exe ]; }; then
+        echo "pre-push: translation catalogs"
+        PATH="/c/Qt/6.9.1/mingw_64/bin:$PATH" "$python" -X utf8 -I gui/translations/build_catalogs.py --output target/catalog-check >/dev/null ||
+            fail "the translation catalogs do not build"
+    else
+        echo "pre-push: lrelease not found, translation catalogs not checked"
+    fi
+fi
+exit 0

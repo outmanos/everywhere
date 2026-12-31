@@ -1,0 +1,79 @@
+# Maintainer: outmanos
+pkgname=everywhere
+pkgver=0.0.0
+pkgrel=1
+pkgdesc='Instant file name search for Linux, in the spirit of voidtools Everything'
+arch=('x86_64')
+url='https://github.com/outmanos/everywhere'
+license=('GPL-3.0-or-later')
+depends=('qt6-base' 'systemd' 'gcc-libs' 'glibc')
+makedepends=('cargo' 'cmake' 'python' 'qt6-tools' 'kdecoration' 'kcoreaddons' 'kcolorscheme' 'kconfig' 'kwindowsystem' 'kio')
+optdepends=('kdecoration: title bar controls in the KDE style (experimental menu bar in the title bar)'
+            'kio: "Search in Everywhere" in the Dolphin context menu')
+install=everywhere.install
+backup=('etc/everywhere/everywhered.conf')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target EVERYWHERE_VERSION="$pkgver"
+  cargo build --release --frozen -p everywhered -p es
+
+  # The window; the KDE title bar module is built along with it when the KDE headers are there.
+  mkdir -p target/gui
+  (cd target/gui && qmake6 ../../gui/everywhere-gui.pro && make)
+  # The interface translations (lrelease6 from qt6-tools).
+  python3 -I gui/translations/build_catalogs.py --output target/gui/translations
+
+  # "Search in Everywhere" for Dolphin.
+  cmake -S packaging/linux/kde -B target/kde -DCMAKE_BUILD_TYPE=Release
+  cmake --build target/kde
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 target/release/everywhered "$pkgdir/usr/bin/everywhered"
+  install -Dm755 target/release/es "$pkgdir/usr/bin/es"
+  install -Dm755 target/gui/everywhere "$pkgdir/usr/bin/everywhere"
+  if [ -f target/gui/native-decoration/libeverywhere-native-title.so ]; then
+    install -Dm755 target/gui/native-decoration/libeverywhere-native-title.so \
+      "$pkgdir/usr/lib/everywhere/libeverywhere-native-title.so"
+  fi
+  install -Dm755 target/kde/everywhere-search-in "$pkgdir/usr/bin/everywhere-search-in"
+  install -Dm644 packaging/linux/kde/everywhere-search-in.desktop \
+    "$pkgdir/usr/share/kio/servicemenus/everywhere-search-in.desktop"
+  install -Dm644 packaging/linux/everywhere.desktop "$pkgdir/usr/share/applications/everywhere.desktop"
+  install -Dm644 packaging/linux/everywhere.metainfo.xml "$pkgdir/usr/share/metainfo/everywhere.metainfo.xml"
+  install -Dm644 packaging/linux/gnome/everywhere-search-provider.ini \
+    "$pkgdir/usr/share/gnome-shell/search-providers/everywhere-search-provider.ini"
+  install -Dm644 packaging/linux/everywhere.DesktopSearch.service \
+    "$pkgdir/usr/share/dbus-1/services/everywhere.DesktopSearch.service"
+  # The window looks in ../share/everywhere/translations beside /usr/bin.
+  install -d "$pkgdir/usr/share/everywhere/translations"
+  install -m644 target/gui/translations/*.qm "$pkgdir/usr/share/everywhere/translations/"
+  install -Dm644 gui/resources/everywhere-gradient.svg \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/everywhere.svg"
+
+  for program in es everywhere; do
+    install -Dm644 "packaging/linux/man/$program.1" "$pkgdir/usr/share/man/man1/$program.1"
+    install -Dm644 "packaging/linux/completions/$program.bash" "$pkgdir/usr/share/bash-completion/completions/$program"
+    install -Dm644 "packaging/linux/completions/_$program" "$pkgdir/usr/share/zsh/site-functions/_$program"
+    install -Dm644 "packaging/linux/completions/$program.fish" "$pkgdir/usr/share/fish/vendor_completions.d/$program.fish"
+  done
+  install -Dm644 packaging/linux/man/everywhered.8 "$pkgdir/usr/share/man/man8/everywhered.8"
+
+  # The service: the unit points at /usr/bin here.
+  sed 's|/usr/local/bin/everywhered|/usr/bin/everywhered|' packaging/linux/everywhere.service > everywhere.service
+  install -Dm644 everywhere.service "$pkgdir/usr/lib/systemd/system/everywhere.service"
+  install -Dm644 packaging/linux/everywhere.sysusers "$pkgdir/usr/lib/sysusers.d/everywhere.conf"
+  install -Dm644 packaging/linux/everywhered.conf "$pkgdir/etc/everywhere/everywhered.conf"
+
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}

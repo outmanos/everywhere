@@ -1,0 +1,12 @@
+QT = widgets network testlib
+linux:qtHaveModule(waylandclient): QT += waylandclient
+CONFIG += console c++20
+CONFIG -= app_bundle
+TARGET = options-search-smoke
+INCLUDEPATH += ../src
+SOURCES += options_search_smoke.cpp
+GUI_BUILD = $$clean_path($$PWD/../../target/gui)
+LIBS += $$files($$GUI_BUILD/*.o)
+LIBS -= $$GUI_BUILD/main.o
+PRE_TARGETDEPS += $$files($$GUI_BUILD/*.o)
+PRE_TARGETDEPS -= $$GUI_BUILD/main.o

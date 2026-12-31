@@ -1,0 +1,345 @@
+.\" Made by tools/cli_docs.py from the program's own help.
+.TH ES 1 "" "Everywhere"
+.SH NAME
+es \- search files and folders by name
+.SH SYNOPSIS
+.B es
+[switches...] [search text]
+.SH DESCRIPTION
+Prints the files and folders the running Everywhere service finds for the search text, which uses Everything's search syntax.
+.SH OPTIONS
+.SS Connection
+.TP
+.B \-socket PATH
+the backend to connect to (a Unix socket path on Linux, a pipe name on Windows); default /run/everywhere/everywhere.sock
+.TP
+.B \-version
+print the version and exit
+.TP
+.B \-exit, \-quit
+close the running Everywhere window and wait until it is gone
+.TP
+.B \-instance NAME
+the window \-exit closes, as started with everywhere \-instance NAME
+.TP
+.B \-h, \-help, \-\-help, \-?
+print this list and exit
+.SS Search
+.TP
+.B \-i, \-case
+match case
+.TP
+.B \-ww, \-whole\-word
+match whole words
+.TP
+.B \-a, \-diacritics
+match diacritics; by default accents are ignored
+.TP
+.B \-prefix, \-suffix
+match at the start or end of names and words
+.TP
+.B \-ignore\-punctuation
+match with punctuation taken out
+.TP
+.B \-ignore\-whitespace
+match with white space taken out
+.TP
+.B \-r, \-regex TEXT
+treat TEXT as a regular expression and search for it
+.TP
+.B \-p, \-match\-path
+match the text against whole paths, not names
+.TP
+.B \-path FOLDER
+only what is inside FOLDER
+.TP
+.B \-parent\-path PATH
+only what is inside the folder PATH is in
+.TP
+.B \-parent FOLDER
+only what is directly inside FOLDER
+.TP
+.B \-search TEXT
+add TEXT to the search
+.TP
+.B /ad, /a\-d
+folders only, files only
+.TP
+.B /aRHSA...
+DIR's attribute letters (R H S D A V X N T L C O I E U P M); a dash before one leaves it out (/a\-h: not hidden)
+.TP
+.B \-search* ...
+the rest of the line is the search, switches and all
+.TP
+.B \-matching\-lines
+for content: matches, print the matching lines
+.TP
+.B \-content\-lines FILE
+print the matching lines of the query in FILE
+.TP
+.B \-content\-max\-bytes N, \-content\-max\-lines N
+read at most N bytes of it (1 MiB, up to 64 MiB) and print at most N lines (200, up to 100000)
+.TP
+.B \-match\-options N
+matching rules as a number, 0 to 255 (the OPT_* bits)
+.SS Limits and totals
+.TP
+.B \-n N, \-count N, \-max\-results N
+at most N results; all of them without it
+.TP
+.B \-o N, \-offset N, \-viewport\-offset N
+skip the first N results
+.TP
+.B \-viewport\-count N
+the result limit under its window name
+.TP
+.B \-get\-result\-count
+print how many results there are, not the results
+.TP
+.B \-get\-total\-size
+print the total size of the results
+.TP
+.B \-get\-folder\-size FOLDER
+print the size of FOLDER
+.SS Sorting
+.TP
+.B \-s
+sort by path
+.TP
+.B \-sort PROPERTY
+sort by a property: name, path, size, date\-modified, date\-created, date\-accessed, extension, title, artist, album, genre, length, date\-taken, run\-count, random and the rest of the columns below; a \-descending or \-ascending suffix sets the direction
+.TP
+.B \-sort\-ascending
+sort from small or old to large or new
+.TP
+.B \-sort\-descending
+sort from large or new to small or old
+.TP
+.B /on /os /oe /od
+DIR's order: name, size, extension, date modified;
+.TP
+.B /o\-n /o\-s /o\-e /o\-d
+the same, largest or newest first
+.SS Columns (one switch per column; the whole path is printed when none is given)
+.TP
+.B \-add\-columns LIST
+columns by name, separated by semicolons (size;date\-modified)
+.TP
+.B \-filelist\-filename
+the file list a result comes from (with \-filelist)
+.TP
+.B \-COLUMN\-color N
+a console color for a column in text output: 0x00 to 0xFF, background in the high half, text in the low (0x0d)
+.TP
+.B \-COLUMN\-width N
+the least width of a column in text output, 0 to 65535 (COLUMN: filename name path extension size date\-created date\-modified date\-accessed attributes filelist\-filename run\-count date\-run date\-recently\-changed)
+.TP
+.B \-pause, \-more
+wait for Enter after each page of text
+.TP
+.B \-no\-digit\-grouping
+write sizes in text output without the thousands separator
+.PP
+\-name \-path\-column \-full\-path \-extension \-size \-date\-modified \-date\-created
+.PP
+\-date\-accessed \-date\-changed \-date\-recently\-changed \-attributes \-size\-on\-disk
+.PP
+\-file\-id \-parent\-file\-id \-hard\-link\-count \-run\-count \-date\-run
+.PP
+\-title \-artist \-album \-album\-artist \-genre \-comment \-composer \-conductor
+.PP
+\-copyright \-description \-encoded\-by \-publisher \-track \-year \-length
+.PP
+\-audio\-bitrate \-audio\-format \-audio\-sample\-rate \-audio\-channels
+.PP
+\-audio\-bits\-per\-sample \-video\-format \-video\-bitrate \-width \-height \-bit\-depth
+.PP
+\-frame\-rate \-frame\-count \-video\-track\-count \-audio\-track\-count
+.PP
+\-camera\-maker \-camera\-model \-lens\-model \-date\-taken \-iso\-speed \-f\-stop
+.PP
+\-focal\-length \-exposure\-time \-orientation \-latitude \-longitude \-altitude
+.PP
+\-horizontal\-resolution \-vertical\-resolution
+.PP
+\-authors \-last\-author \-company \-page\-count \-slide\-count \-word\-count
+.PP
+\-line\-count \-subject \-keywords \-category \-md5 \-sha1 \-sha256 \-crc32
+.PP
+\-crc64
+.SS Format
+.PP
+\-txt (default) \-csv \-tsv \-json \-efu \-m3u, \-m3u8
+.TP
+.B \-export\-efu FILE
+write the results to FILE (EFU unless another format is given)
+.PP
+\-export\-csv FILE \-export\-tsv FILE \-export\-json FILE \-export\-txt FILE
+.TP
+.B \-export\-m3u FILE \-export\-m3u8 FILE
+write the results to FILE in that format
+.TP
+.B \-utf8\-bom
+start an exported file with a UTF\-8 byte order mark
+.SS Index and run history (no search is made)
+.TP
+.B \-save\-db
+have the backend write what it keeps in memory
+.TP
+.B \-reindex
+have the backend scan every index again
+.TP
+.B \-get\-run\-count FILE
+print how often FILE was opened
+.TP
+.B \-set\-run\-count FILE N
+set it to N
+.TP
+.B \-inc\-run\-count FILE
+add one opening, now
+.SS The service (Linux; what changes its settings needs sudo and restarts it)
+.TP
+.B \-index\-help
+how the settings below are written
+.TP
+.B \-index\-settings
+print how each file system is indexed; followed by \-json, as JSON
+.TP
+.B \-rescan PATH
+read the file system mounted at PATH again; every one without PATH
+.TP
+.B \-restart\-service
+restart the service
+.TP
+.B \-set\-index\-settings NAME=VALUE ...
+how a file system or a volume is indexed
+.TP
+.B \-set\-server\-settings NAME
+the http or etp server's settings, as lines from standard input
+.TP
+.B \-set\-exclude\-settings KEY ...
+what is left out of the index, likewise
+.TP
+.B \-set\-store\-settings KEY ...
+which fields and properties are kept, likewise
+.SS Index Journal (what the backend saw change; a line is ID DATE ACTION PATH)
+.TP
+.B \-journal, \-j [FILTER]
+list the changes, oldest first; FILTER matches names (wildcards * and ?), case ignored
+.TP
+.B \-action\-filter LIST
+only these: file\-create folder\-create ...\-delete ...\-modify ...\-rename ...\-move (separated by semicolons)
+.TP
+.B \-added\-filename\-only, \-removed\-filename\-only
+match created or deleted names
+.TP
+.B \-from\-change\-id N \-to\-change\-id N
+changes from N, up to N (not included)
+.PP
+\-from\-journal\-pos J N \-to\-journal\-pos J N \-after\-journal\-pos J N
+.PP
+\-from\-journal\-id J \-to\-journal\-id J (there is one journal, id 1)
+.TP
+.B \-from\-date DATE \-to\-date DATE
+local date, YYYY\-MM\-DD[THH:MM[:SS]]
+.PP
+\-from\-yesterday \-from\-today \-from\-now \-to\-today \-to\-tomorrow \-to\-now
+.PP
+\-changed\-today \-changed\-yesterday
+.TP
+.B \-watch
+wait for a matching change and print its position
+.TP
+.B \-get\-journal\-id
+print the journal's id
+.TP
+.B \-get\-journal\-pos
+print the journal's id and the next change's id
+.SS Settings
+.TP
+.B \-save\-settings
+keep the other switches on this line for every run (%APPDATA%\eEverywhere\ees\-settings.txt on Windows, ~/.config/everywhere/es\-settings.txt elsewhere)
+.TP
+.B \-clear\-settings
+forget them
+.TP
+.B \-get\-everything\-version
+print the Everything version Everywhere answers as
+.TP
+.B \-argv
+accepted; arguments are read the same way from PowerShell
+.SS File lists
+.TP
+.B \-filelist FILE
+search FILE instead of the machine's index
+.TP
+.B \-create\-file\-list FILE FOLDER
+write FOLDER's entries as an EFU file list
+.TP
+.B \-create\-file\-list\-include\-only\-folders FILTER
+only folders whose name matches
+.TP
+.B \-create\-file\-list\-include\-only\-files FILTER
+only files whose name matches
+.TP
+.B \-create\-file\-list\-exclude\-folders FILTER
+leave out matching folders
+.TP
+.B \-create\-file\-list\-exclude\-files FILTER
+leave out matching files
+.TP
+.B \-create\-file\-list\-no\-subfolders
+only FOLDER's own entries
+.TP
+.B \-create\-file\-list\-no\-folders
+files only
+.TP
+.B \-create\-file\-list\-no\-files
+folders only
+.TP
+.B \-header, \-no\-header
+include or leave out the column names in text output
+.TP
+.B \-size\-format N
+0 with units, 1 bytes, 2 KB, 3 MB, 4 GB (default 1)
+.TP
+.B \-date\-format N
+0 automatic, 1 ISO\-8601, 2 FILETIME, 3 ISO\-8601 in UTC, 4 user locale, 5 ISO\-8601 with fractional seconds, 6 that in UTC
+.TP
+.B \-double\-quote
+wrap paths and names in double quotes in text output
+.TP
+.B \-footer
+print the count and total size below the results
+.TP
+.B \-no\-folder\-append\-path\-separator
+leave the separator off folder names
+.TP
+.B \-highlight
+mark the matched text in the name and path columns
+.TP
+.B \-highlight\-color N
+the mark's color, 0 to 255 or 0x00 to 0xFF (default 11)
+.SH EXAMPLES
+.nf
+es \-n 10 \-sort date\-modified\-descending *.pdf
+es \-csv \-size \-sha256 size:>1gb
+es \-path /home/user \-n 20 report
+.fi
+.SH EXIT STATUS
+.TP
+.B \-no\-result\-error
+exit with 9 when nothing is found
+.TP
+.B \-timeout MS
+keep trying to reach the backend for MS milliseconds, and wait no longer for its first answer
+.TP
+.B \-ipc1 \-ipc2 \-ipc3
+accepted; there is one way to talk to the backend
+.PP
+0 found, 1 other error, 4 a missing or bad parameter, 5 the export file cannot be
+.PP
+made, 6 an unknown switch, 7 the query failed, 8 no backend to reach, 9 nothing found
+.SH SEE ALSO
+.BR everywhere (1),
+.BR everywhered (8)

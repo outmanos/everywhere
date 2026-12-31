@@ -1,0 +1,5 @@
+<RCC>
+  <qresource prefix="/tests">
+    <file alias="marks.tsv">../../../tools/parity/marks.tsv</file>
+  </qresource>
+</RCC>

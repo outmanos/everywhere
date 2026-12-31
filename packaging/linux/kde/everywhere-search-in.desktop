@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Service
+Name=Search in Everywhere
+MimeType=inode/directory;
+Actions=searchInEverywhere;
+X-KDE-Protocols=file,trash
+X-KDE-RequiredNumberOfUrls=1
+X-KDE-Priority=TopLevel
+
+[Desktop Action searchInEverywhere]
+Name=Search in Everywhere
+Icon=everywhere
+Exec=everywhere-search-in %u

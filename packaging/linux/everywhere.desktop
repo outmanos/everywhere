@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=Everywhere
+GenericName=File Search
+Comment=Find files and folders by name instantly
+Exec=everywhere
+Icon=everywhere
+Terminal=false
+Categories=Utility;FileTools;
+Keywords=search;find;files;
+Actions=new-window;toggle-window;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=everywhere --new-window
+
+[Desktop Action toggle-window]
+Name=Show or Hide the Window
+Exec=everywhere --toggle-window

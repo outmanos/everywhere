@@ -1,0 +1,9 @@
+# The Linux packaging files are run by shell and systemd inside WSL and on Linux,
+# and the development flow syncs the working tree to WSL. Keep them LF on every
+# platform, so a synced tree runs without stripping carriage returns first.
+packaging/linux/** text eol=lf
+packaging/arch/** text eol=lf
+
+
+# Volume images for the file system tests.
+*.sparse binary

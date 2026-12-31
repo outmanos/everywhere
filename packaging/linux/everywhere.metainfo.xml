@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- What a software center (KDE Discover, GNOME Software) shows of the installed package. No addresses until the project has public ones (#61). -->
+<component type="desktop-application">
+  <id>everywhere.desktop</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Everywhere</name>
+  <summary>Find files and folders by name instantly</summary>
+  <developer>
+    <name>The Everywhere contributors</name>
+  </developer>
+  <description>
+    <p>Everywhere keeps an index of the names of all files and folders on this computer and shows results while you type. New, renamed and deleted files appear in the list by themselves.</p>
+    <p>What it can do:</p>
+    <ul>
+      <li>Search by name, folder, size, date, type, tags, or what is written inside files</li>
+      <li>Regular expressions, filters, bookmarks, and lists of duplicates</li>
+      <li>Tabs, thumbnails, a preview pane, and columns you choose</li>
+      <li>The same searches in a terminal with the es command</li>
+    </ul>
+    <p>A service reads the drives and shows each account only the files it may open. Searches and results stay on this computer.</p>
+  </description>
+  <launchable type="desktop-id">everywhere.desktop</launchable>
+  <icon type="stock">everywhere</icon>
+  <categories>
+    <category>Utility</category>
+    <category>FileTools</category>
+  </categories>
+  <provides>
+    <binary>everywhere</binary>
+    <binary>es</binary>
+  </provides>
+  <recommends>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </recommends>
+  <content_rating type="oars-1.1"/>
+</component>

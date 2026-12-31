@@ -1,0 +1,12 @@
+QT = widgets network
+CONFIG += console c++20
+CONFIG -= app_bundle
+TARGET = paste-native-smoke
+INCLUDEPATH += ../src
+SOURCES += paste_native_smoke.cpp
+GUI_BUILD = $$clean_path($$PWD/../../target/gui-dev/release)
+LIBS += $$files($$GUI_BUILD/*.o)
+LIBS -= $$GUI_BUILD/main.o
+win32: LIBS += -luuid -lole32 -lshell32
+PRE_TARGETDEPS += $$files($$GUI_BUILD/*.o)
+PRE_TARGETDEPS -= $$GUI_BUILD/main.o
