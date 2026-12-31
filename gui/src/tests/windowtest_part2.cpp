@@ -1195,7 +1195,7 @@ void section30(WindowTestContext &ctx) {
         QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
             bool total = false;
             for (const auto &[d, t, p] : seen) total |= t > 0;
-            if (total || finished || waited.elapsed() > 10000) loop.quit();
+            if ((total && window.progressBar()->isVisible()) || finished || waited.elapsed() > 10000) loop.quit();
         });
         poll.start(50);
         loop.exec();
@@ -1373,7 +1373,7 @@ void section32(WindowTestContext &ctx) {
     {
         auto *drives = window.findChild<QLabel *>(QStringLiteral("drivesLabel"));
         emit window.model()->drivesRead(1, 3);
-        const bool said = drives && !drives->isHidden() && drives->text() == QStringLiteral("Reading the drives: 1 of 3");
+        const bool said = drives && !drives->isHidden() && drives->text() == QStringLiteral("Indexing drives: 1 of 3");
         emit window.model()->drivesRead(0, 0);
         check(said && drives->isHidden(), "the status bar says how many drives are read while the service reads them for the first time");
     }

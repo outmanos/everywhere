@@ -61,6 +61,8 @@ PasteResult pasteClipboardInto(const QString &folder, const QStringList &sources
 QString few(const QStringList &list, const QString &between = QStringLiteral(", "));
 
 // Click policy and selection/name presentation shared by detailed and thumbnail views.
+// `selection`, made lighter as far as needed to stand out from a dark `background`.
+QColor visibleSelection(QColor selection, const QColor &background);
 void configureResultView(QAbstractItemView *view, int clickMode, int underlineMode, bool fullRow, bool rowMouseover = false);
 bool singleClickEnabled(const QAbstractItemView *view);
 void prepareResultOption(QStyleOptionViewItem *option);

@@ -656,6 +656,11 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
     header->setSortIndicator(m_sortColumn, m_sortOrder);
     header->setStretchLastSection(false);
     header->setHighlightSections(false);
+    header->setSectionsMovable(true);
+    connect(header, &QHeaderView::sectionMoved, this, [this] {
+        // Dragged by the user: the order is kept as one chosen in the menu is.
+        if (!m_showingColumns && !(m_filterTemp.active && m_filterTemp.columns)) keepColumns(shownColumns());
+    });
     header->setMinimumSectionSize(1);
     for (auto [column, width] : {std::pair{ResultModel::Name, 320}, {ResultModel::Path, 480}, {ResultModel::Size, 90},
                                  {ResultModel::Modified, 140}, {ResultModel::Extension, 80}, {ResultModel::Created, 140},
@@ -880,10 +885,11 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
     drives->hide();
     addStatusCell(drives);
     connect(m_model, &ResultModel::drivesRead, drives, [drives](quint64 done, quint64 total) {
-        if (total > 0) drives->setText(I18n::text("Reading the drives: %1 of %2").arg(done).arg(total));
+        if (total > 0) drives->setText(I18n::text("Indexing drives: %1 of %2").arg(done).arg(total));
         drives->setVisible(total > 0);
     });
-    // A slow search shows "Querying..." and a progress bar; a double click on the bar cancels it.
+    // A slow search shows "Querying..." and a progress bar; a double click on the bar cancels it. Not one of a moment: the
+    // bar would come and go with every letter typed.
     m_progress = new QProgressBar;
     m_progress->setFixedSize(150, 14);
     m_progress->setTextVisible(false);
@@ -893,7 +899,7 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
     m_progress->hide();
     addStatusCell(m_progress);
     m_queryTimer.setSingleShot(true);
-    m_queryTimer.setInterval(250);
+    m_queryTimer.setInterval(SlowSearchMs);
     connect(&m_queryTimer, &QTimer::timeout, this, [this] {
         if (m_model->isSearching() && !m_progress->isVisible()) onSearchProgress(0, 0, m_phase);
     });
@@ -1113,9 +1119,14 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
             if (needsSelection.contains(source.remove(QLatin1Char('&')))) action->setEnabled(selected);
         }
         setFileTime->setEnabled(selected);
-        const QMimeData *mime = QApplication::clipboard()->mimeData();
-        bool compatible = false;
-        if (mime) for (const QUrl &url : mime->urls()) if (url.isLocalFile()) { compatible = true; break; }
+        // Asking Windows for the clipboard can take long (the program that filled it answers): not at every selection.
+        if (m_clipboardChanged) {
+            m_clipboardChanged = false;
+            m_clipboardFiles = false;
+            const QMimeData *mime = QApplication::clipboard()->mimeData();
+            if (mime) for (const QUrl &url : mime->urls()) if (url.isLocalFile()) { m_clipboardFiles = true; break; }
+        }
+        const bool compatible = m_clipboardFiles;
         bool destination = false;
         const QList<int> rows = selectedRowNumbers(1);
         if (!rows.isEmpty()) if (const ev::Row *row = m_model->row(rows.first())) {
@@ -1127,7 +1138,10 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
     connect(edit, &QMenu::aboutToShow, this, updateEditSelection);
     connect(advanced, &QMenu::aboutToShow, this, updateEditSelection);
     connect(m_view->selectionModel(), &QItemSelectionModel::selectionChanged, this, updateEditSelection);
-    connect(QApplication::clipboard(), &QClipboard::dataChanged, this, updateEditSelection);
+    connect(QApplication::clipboard(), &QClipboard::dataChanged, this, [this, updateEditSelection] {
+        m_clipboardChanged = true;
+        updateEditSelection();
+    });
     QTimer::singleShot(0, this, updateEditSelection);
     QTimer::singleShot(3000, this, [this] { pruneRunHistory(); });
     connect(m_model, &QAbstractItemModel::dataChanged, this, updateEditSelection);
@@ -1694,7 +1708,11 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
     AppSettings settings;
     resize(settings.value(QStringLiteral("size"), QSize(1080, 680)).toSize());
     // Column widths and order come back as they were left; which columns show is the options' say.
+    m_showingColumns = true;
     m_view->horizontalHeader()->restoreState(settings.state(QStringLiteral("headerState")));
+    m_showingColumns = false;
+    // The state has this too, and one kept by 1.0.0 says no.
+    m_view->horizontalHeader()->setSectionsMovable(true);
     restoreState(settings.state(QStringLiteral("dockState")));
     applyOptions(m_options);
     m_sortColumn = m_options.sortColumn;

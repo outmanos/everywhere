@@ -701,6 +701,29 @@ void section05(WindowTestContext &ctx) {
             QMetaObject::invokeMethod(header, "customContextMenuRequested", Qt::DirectConnection, Q_ARG(QPoint, point(column)));
             return routed;
         };
+        {
+            // Dragging a header, as with the mouse: Size goes before Path.
+            auto mouse = [&](QEvent::Type type, int x, Qt::MouseButton button, Qt::MouseButtons buttons) {
+                const QPointF at(x, 8);
+                QMouseEvent event(type, at, header->viewport()->mapToGlobal(at), button, buttons, Qt::NoModifier);
+                QApplication::sendEvent(header->viewport(), &event);
+            };
+            const int from = header->sectionViewportPosition(ResultModel::Size) + header->sectionSize(ResultModel::Size) / 2;
+            const int to = header->sectionViewportPosition(ResultModel::Path) + 10;
+            const int sorted = header->sortIndicatorSection();
+            mouse(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+            for (int step = 1; step <= 10; ++step) mouse(QEvent::MouseMove, from + (to - from) * step / 10, Qt::NoButton, Qt::LeftButton);
+            mouse(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+            const QList<int> order = {ResultModel::Name, ResultModel::Size, ResultModel::Path, ResultModel::Modified};
+            check(window.shownColumns() == order && header->sortIndicatorSection() == sorted, "a column header dragged to another place moves the column and does not sort");
+            check(Options::load().columns == order, "and the order is kept");
+            window.showColumns({ResultModel::Name, ResultModel::Path, ResultModel::Size, ResultModel::Modified});
+        }
+        {
+            const QColor dark(0x2d, 0x2d, 0x2d), blue(0, 120, 212);
+            check(Behavior::visibleSelection(QColor(0x3a, 0x3a, 0x3c), dark).lightness() >= 0x60 && Behavior::visibleSelection(blue, dark) == blue,
+                  "a selection as dark as the background is made lighter, and Windows' blue is left as it is");
+        }
         bool compact = false;
         check(popup(ResultModel::Name, 0, [&](QMenu *menu) {
             QStringList texts; bool noKeys = true;

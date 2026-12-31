@@ -4,6 +4,7 @@
 #include "editdialogs.h"
 #include "resultmodel.h"
 
+#include <cmath>
 #include <filesystem>
 
 #include <QFontMetricsF>
@@ -48,6 +49,12 @@ QColor mixed(const QColor &a, const QColor &b, qreal part) {
 constexpr QRgb DarkRow = 0x1e1e1e, DarkAltRow = 0x2d2d2d;
 bool darkTheme(const QPalette &palette) { return palette.color(QPalette::Window).lightness() < 128; }
 
+// How bright a color looks, from 0 to 1 (WCAG's relative luminance).
+qreal luminance(const QColor &color) {
+    const auto part = [](qreal c) { return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4); };
+    return 0.2126 * part(color.redF()) + 0.7152 * part(color.greenF()) + 0.0722 * part(color.blueF());
+}
+
 class ResultStyle final : public QProxyStyle {
 public:
     explicit ResultStyle(QStyle *base) : QProxyStyle(base) {
@@ -80,7 +87,8 @@ public:
             else if (alternate) base = mixed(base, text, 0.05);
             QColor fill = base;
             if (item->state & State_Selected) {
-                fill = (item->state & State_Active) ? mixed(base, item->palette.color(QPalette::Active, QPalette::Highlight), dark ? 0.9 : 0.25)
+                const QColor accent = item->palette.color(QPalette::Active, QPalette::Highlight);
+                fill = (item->state & State_Active) ? (dark ? visibleSelection(mixed(base, accent, 0.9), QColor(DarkAltRow)) : mixed(base, accent, 0.25))
                                                     : mixed(base, text, 0.14);
                 if (item->state & State_MouseOver) fill = mixed(fill, text, 0.06);
             } else {
@@ -110,6 +118,13 @@ public:
 private:
     bool m_flat = false;
 };
+}
+QColor visibleSelection(QColor selection, const QColor &background) {
+    // The accent color is the user's choice, and a dark one can hardly be told from a dark background.
+    constexpr qreal least = 2.5;
+    for (int i = 0; i < 50 && (luminance(selection) + 0.05) / (luminance(background) + 0.05) < least; ++i)
+        selection = mixed(selection, QColor(Qt::white), 0.04);
+    return selection;
 }
 void configureResultView(QAbstractItemView *view, int clickMode, int underlineMode, bool fullRow, bool rowMouseover) {
     const QString base = QApplication::style()->objectName();

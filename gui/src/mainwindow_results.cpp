@@ -324,6 +324,8 @@ void MainWindow::onSelectionRestored(const ev::Ranges &ranges) {
 void MainWindow::onSearchProgress(quint64 done, quint64 total, int phase) {
     m_phase = phase;
     if (!m_model->isSearching() || m_quietSearch) return;
+    // The service tells of a search after a quarter of a second. (With no list yet the window says so at once.)
+    if (!m_resultsKey.isEmpty() && m_model->searchingFor() < SlowSearchMs) return;
     m_progress->show();
     m_loadingLabel->hide();  // the bar says it already
     // Without a total the bar just shows that something is going on.

@@ -4,7 +4,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use everywhere_core::content::{Algo, ContentSource, ShellValue};
 use everywhere_core::exclude::Excludes;
@@ -104,6 +104,8 @@ pub(crate) struct FolderIndex {
     renames: Mutex<Vec<(Vec<u8>, Vec<u8>)>>,
     /// One writer at a time: a scan that swaps the index in, or a batch of watch changes on top of it.
     live_lock: Mutex<()>,
+    /// Until when the next batch of changes waits after the last one.
+    rest_until: Mutex<Option<Instant>>,
     /// Media and document properties read from the files (`album:`, `width:` ...), matched to the snapshot whose
     /// version is `props_version`; gathered in the background by `read_properties`, kept in `props_file`.
     props: RwLock<PropStore>,
@@ -265,6 +267,7 @@ impl FolderIndex {
             journaled_early: Mutex::new(std::collections::HashSet::new()),
             renames: Mutex::new(Vec::new()),
             live_lock: Mutex::new(()),
+            rest_until: Mutex::new(None),
             props: RwLock::new(props),
             props_version: AtomicU64::new(u64::MAX),
             props_scan: AtomicU64::new(u64::MAX),
@@ -1585,7 +1588,14 @@ impl FolderIndex {
             }
             arrived = pending[start..].to_vec();
         }
+        // On a big index each batch takes long, and on Windows something changes all the time: those of a while go in
+        // together, so that this does not keep a processor busy.
+        let rest = *self.rest_until.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(rest) = rest.and_then(|until| until.checked_duration_since(Instant::now())) {
+            std::thread::sleep(rest);
+        }
         let _writer = self.live_lock.lock().unwrap_or_else(|error| error.into_inner());
+        let began = Instant::now();
         if self.scanning.load(Ordering::Acquire) {
             // Journaled now, as the index stood before the scan.
             let snapshot = Arc::clone(&self.current.read().unwrap_or_else(|error| error.into_inner()));
@@ -1624,27 +1634,29 @@ impl FolderIndex {
             // And applied to the index being served now; they stay waiting for the fresh one too.
             let mut changes = arrived;
             changes.sort_by_key(|change| change_path(change).len());
-            let mut current = self.writable_current();
-            let snapshot = Arc::get_mut(&mut current).expect("a snapshot no one else holds");
-            if let Some(index) = snapshot.index.take() {
-                self.apply_to(snapshot, index, &changes);
+            if !changes.is_empty() {
+                self.change_current(|snapshot| {
+                    if let Some(index) = snapshot.index.take() {
+                        self.apply_to(snapshot, index, &changes);
+                    }
+                });
             }
-            return;
+        } else if !self.pending.lock().unwrap_or_else(|error| error.into_inner()).is_empty() {
+            self.change_current(|snapshot| self.replay_pending(snapshot));
         }
-        let mut current = self.writable_current();
-        self.replay_pending(&mut current);
+        *self.rest_until.lock().unwrap_or_else(|error| error.into_inner()) =
+            Some(Instant::now() + (began.elapsed() * 3).min(Duration::from_secs(2)));
     }
 
-    /// Journals the waiting changes and puts them into the current snapshot. The caller holds `live_lock`, and
-    /// `current` for writing, with a snapshot no one else holds.
-    fn replay_pending(&self, current: &mut std::sync::RwLockWriteGuard<'_, Arc<Snapshot>>) {
+    /// Journals the waiting changes and puts them into `snapshot`, which is about to be the current one. The caller holds
+    /// `live_lock`.
+    fn replay_pending(&self, snapshot: &mut Snapshot) {
         if self.pending.lock().unwrap_or_else(|error| error.into_inner()).is_empty() {
             return;
         }
         let early =
             std::mem::take(&mut *self.journaled_early.lock().unwrap_or_else(|error| error.into_inner()));
         {
-            let snapshot = Arc::get_mut(&mut **current).expect("a snapshot no one else holds");
             let Some(index) = snapshot.index.take() else {
                 // Nothing to update (the last scan failed): events are not kept for later, the next
                 // successful scan is what puts them in the index.
@@ -1710,32 +1722,25 @@ impl FolderIndex {
         }
     }
 
-    /// The current snapshot, for changing in place. A search holds it while it runs (milliseconds), and a window's
-    /// session keeps the one its list came from until it searches again. A snapshot held only by a search is changed in
-    /// place once the search is done; one a session keeps is copied, and the copy changed (waiting for the session would
-    /// wait for ever: it searches again when the index changes). The copy costs a pass over the entries.
-    fn writable_current(&self) -> std::sync::RwLockWriteGuard<'_, Arc<Snapshot>> {
-        let mut current = self.current.write().unwrap_or_else(|error| error.into_inner());
-        for _ in 0..10 {
-            if Arc::get_mut(&mut current).is_some() {
-                break;
-            }
-            drop(current);
-            std::thread::sleep(Duration::from_millis(5));
-            current = self.current.write().unwrap_or_else(|error| error.into_inner());
-        }
-        if Arc::get_mut(&mut current).is_none() {
-            let copy = Snapshot {
-                index: current.index.clone(),
-                totals: Arc::clone(&current.totals),
-                name_order: current.name_order.clone(),
-                version: current.version,
-                scan: current.scan,
-                error: current.error.clone(),
-            };
-            *current = Arc::new(copy);
-        }
-        current
+    /// Changes a copy of the current snapshot, which then takes its place: with millions of files that takes most of a
+    /// second, and no search waits for it. The caller holds `live_lock`, so nobody else changes it meanwhile.
+    fn change_current(&self, change: impl FnOnce(&mut Snapshot)) {
+        let current = Arc::clone(&self.current.read().unwrap_or_else(|error| error.into_inner()));
+        let mut next = Snapshot {
+            index: current.index.clone(),
+            totals: Arc::clone(&current.totals),
+            name_order: current.name_order.clone(),
+            version: current.version,
+            scan: current.scan,
+            error: current.error.clone(),
+        };
+        drop(current);
+        change(&mut next);
+        let next = Arc::new(next);
+        let old =
+            std::mem::replace(&mut *self.current.write().unwrap_or_else(|error| error.into_inner()), next);
+        // Freed after the lock is given back.
+        drop(old);
     }
 
     /// Puts `changes` (parents first) into `index` and makes it the snapshot's, as a new version.
@@ -1835,10 +1840,19 @@ impl FolderIndex {
             }
             {
                 let _writer = state.live_lock.lock().unwrap_or_else(|error| error.into_inner());
-                let mut current = state.current.write().unwrap_or_else(|e| e.into_inner());
-                snapshot.version = current.version.wrapping_add(1);
-                snapshot.scan = current.scan.wrapping_add(1);
-                *current = Arc::new(snapshot);
+                {
+                    let current = state.current.read().unwrap_or_else(|e| e.into_inner());
+                    snapshot.version = current.version.wrapping_add(1);
+                    snapshot.scan = current.scan.wrapping_add(1);
+                }
+                // What a watch saw while the tree was being read belongs on top of it, before anyone searches the new
+                // index: those files were found in the old one meanwhile.
+                state.replay_pending(&mut snapshot);
+                let old = std::mem::replace(
+                    &mut *state.current.write().unwrap_or_else(|e| e.into_inner()),
+                    Arc::new(snapshot),
+                );
+                drop(old);
                 state.scanning.store(false, Ordering::SeqCst);
                 *state.drives_read.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 // The drives read again follow their journals from where the scan started; the kept ones from where
@@ -1853,9 +1867,6 @@ impl FolderIndex {
                     }
                     state.usn_dirty.store(true, Ordering::Release);
                 }
-                // What a watch saw while the tree was being read belongs on top of it, before anyone searches the new
-                // index: those files were found in the old one meanwhile.
-                state.replay_pending(&mut current);
             }
             if state.scan_again.load(Ordering::SeqCst) {
                 state.rescan();
@@ -5541,6 +5552,28 @@ f: network
             let path = cache_path(kind, &local::StoreConfig::default()).unwrap();
             assert!(path.ends_with(format!("Everywhere\\index-{kind}.db")), "{}", path.display());
         }
+    }
+
+    /// With millions of files a batch of changes takes most of a second: a search meanwhile gets the index of before.
+    #[test]
+    fn a_search_does_not_wait_for_a_change() {
+        let state = Arc::new(folder_index(Some(std::env::temp_dir()), None));
+        let (started, wait) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+        let changing = std::thread::spawn({
+            let state = Arc::clone(&state);
+            move || {
+                state.change_current(|snapshot| {
+                    started.0.send(()).unwrap();
+                    wait.1.recv().unwrap();
+                    snapshot.version += 1;
+                });
+            }
+        });
+        started.1.recv().unwrap();
+        let before = state.current.try_read().expect("nobody holds the index").version;
+        wait.0.send(()).unwrap();
+        changing.join().unwrap();
+        assert_eq!(state.current.read().unwrap().version, before + 1);
     }
 
     #[test]

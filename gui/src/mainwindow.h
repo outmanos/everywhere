@@ -104,6 +104,7 @@ public:
     // The columns shown, in order, and showing exactly these.
     QList<int> shownColumns() const;
     void showColumns(const QList<int> &columns, bool keep = true);
+    void keepColumns(const QList<int> &columns);  // as the user's choice
     struct FilterTemp {
         bool active = false, columns = false, sort = false, view = false;
         QList<int> savedColumns, extraColumns;
@@ -700,7 +701,10 @@ private:
     QLabel *m_optionsLabel = nullptr;
     QLabel *m_omitLabel = nullptr, *m_tempOmitLabel = nullptr, *m_loadingLabel = nullptr;
     QProgressBar *m_progress = nullptr;
+    static constexpr int SlowSearchMs = 1000;  // from when on a search counts as slow, which the status bar shows
     QTimer m_queryTimer;
+    bool m_clipboardChanged = true, m_clipboardFiles = false;  // whether it has files, looked up when it changed
+    bool m_showingColumns = false;  // the program moves them, not the user
     // The size at the right of the status bar is asked of the service a moment after the selection settles.
     QTimer m_sizeTimer;
     quint64 m_sizeToken = 0;

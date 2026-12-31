@@ -1637,23 +1637,31 @@ void MainWindow::showColumns(const QList<int> &columns, bool keep) {
     if (!ordered.contains(ResultModel::Name)) ordered.prepend(ResultModel::Name);
     for (int c = 0; c < ResultModel::ColumnCount; ++c) header->setSectionHidden(c, c != ResultModel::Name && !ordered.contains(c));
     int position = 0;
+    m_showingColumns = true;
     for (int c : ordered) {
         if (c < 0 || c >= ResultModel::ColumnCount) continue;
         header->setSectionHidden(c, false);
         header->moveSection(header->visualIndex(c), position++);
     }
+    m_showingColumns = false;
     if (keep) {
         m_options.columns = shownColumns();
         for (int c : previous) if (c != ResultModel::Name && !m_options.columns.contains(c)) {
             m_recentColumns.removeAll(c); m_recentColumns.prepend(c); m_lastRemovedColumn = c;
         }
-        QStringList values, recent;
-        for (int c : m_options.columns) values << QString::number(c);
+        QStringList recent;
         for (int c : m_recentColumns) recent << QString::number(c);
-        AppSettings().setValue(QStringLiteral("columns"), values);
+        keepColumns(m_options.columns);
         AppSettings().setValue(QStringLiteral("recentColumns"), recent);
         if (updateWantProps() && !m_states.isEmpty()) refreshKeepingSelection();
     }
+}
+
+void MainWindow::keepColumns(const QList<int> &columns) {
+    m_options.columns = columns;
+    QStringList values;
+    for (int c : columns) values << QString::number(c);
+    AppSettings().setValue(QStringLiteral("columns"), values);
 }
 
 // While a filter is in use it may add columns, set the sort and set the view; they go back when another is chosen.

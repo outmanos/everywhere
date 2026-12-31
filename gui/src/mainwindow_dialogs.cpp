@@ -1861,6 +1861,14 @@ void MainWindow::applyLook(const Options &o) {
     m_grid->setStyleSheet(css);
     m_grid->setMouseTracking(o.rowMouseover);
     m_search->setStyleSheet(Look::searchStyleSheet(o.look, theme));
+    {
+        QPalette palette;
+        if (theme == QLatin1String("dark")) {
+            const QPalette now = QApplication::palette();
+            palette.setColor(QPalette::Highlight, Behavior::visibleSelection(now.color(QPalette::Active, QPalette::Highlight), now.color(QPalette::Active, QPalette::Base)));
+        }
+        m_search->setPalette(palette);
+    }
     statusBar()->setStyleSheet(Look::statusStyleSheet(o.look, theme));
     fitTopMargin(this);
     auto setFontFor = [&](QWidget *w, const QString &part) {
