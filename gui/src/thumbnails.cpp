@@ -13,6 +13,12 @@
 #include <QFile>
 #include <QUrl>
 #include <QDateTime>
+#include <algorithm>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+#endif
 
 namespace {
 constexpr qint64 LargestFile = 200LL << 20;  // bigger files are not decoded for a thumbnail
@@ -78,6 +84,42 @@ QImage fromDesktop(const QString &path, int px, bool bigEnough) {
     }
     return {};
 }
+
+#ifdef Q_OS_WIN
+// The thumbnail Windows has of the file or makes now, as in Explorer: by whatever program is set up for its type.
+QImage fromShell(const QString &path, int px) {
+    const QString native = QDir::toNativeSeparators(path);
+    const auto *name = reinterpret_cast<const wchar_t *>(native.utf16());
+    const DWORD attributes = GetFileAttributesW(name);
+    if (attributes == INVALID_FILE_ATTRIBUTES) return {};
+    // A file that is only in the cloud is not fetched for a picture of it.
+    constexpr DWORD away = 0x1000 | 0x40000 | 0x400000;  // OFFLINE, RECALL_ON_OPEN, RECALL_ON_DATA_ACCESS
+    const int only = SIIGBF_THUMBNAILONLY | ((attributes & away) ? SIIGBF_INCACHEONLY : 0);
+    QImage image;
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    IShellItemImageFactory *item = nullptr;
+    if (SUCCEEDED(SHCreateItemFromParsingName(name, nullptr, IID_PPV_ARGS(&item)))) {
+        HBITMAP bitmap = nullptr;
+        if (SUCCEEDED(item->GetImage(SIZE{px, px}, static_cast<SIIGBF>(only), &bitmap)) && bitmap) {
+            image = QImage::fromHBITMAP(bitmap);
+            DeleteObject(bitmap);
+        }
+        item->Release();
+    }
+    if (SUCCEEDED(com)) CoUninitialize();
+    // Some programs leave the opacity at zero, and mean a picture without any.
+    if (image.format() == QImage::Format_ARGB32_Premultiplied || image.format() == QImage::Format_ARGB32) {
+        bool seen = false;
+        for (int y = 0; y < image.height() && !seen; ++y) {
+            const auto *line = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+            seen = std::any_of(line, line + image.width(), [](QRgb pixel) { return qAlpha(pixel) != 0; });
+        }
+        if (!seen) image.reinterpretAsFormat(QImage::Format_RGB32);
+    }
+    if (image.width() > px || image.height() > px) image = image.scaled(px, px, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    return image;
+}
+#endif
 }  // namespace
 
 void Thumbnails::setDesktopFolder(const QString &folder) {
@@ -133,7 +175,10 @@ bool Thumbnails::canRead(const QString &name) {
 
 QPixmap Thumbnails::lookup(const QString &path, qint64 stamp, int px) {
     const bool picture = canRead(path);
-    if (px <= 0 || (!picture && desktopFolder().isEmpty())) return {};
+    if (px <= 0) return {};
+#ifndef Q_OS_WIN
+    if (!picture && desktopFolder().isEmpty()) return {};
+#endif
     const QString k = key(path, stamp, px);
     if (const QPixmap *hit = m_cache.object(k)) return *hit;
     if (m_pending.contains(k)) return {};
@@ -157,6 +202,9 @@ QImage Thumbnails::read(const QString &key, const QString &path, int px) {
     const bool picture = canRead(path);
     const QString cached = picture ? cacheFile(key) : QString();
     if (!cached.isEmpty() && QFile::exists(cached) && image.load(cached, "PNG") && !image.isNull()) return image;
+#ifdef Q_OS_WIN
+    if (!picture) return fromShell(path, px);
+#endif
     image = fromDesktop(path, px, picture);
     if (!image.isNull() || !picture) return image;
     const Files::Readable readable(path);

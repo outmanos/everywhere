@@ -1,6 +1,6 @@
 // Small pictures of files for the result list. They are read here, in the program, as the user: the service never opens a
 // file for this. Decoding happens on a few worker threads, newest request first. Pictures are made here; of any other file
-// (a video, a document) the one the desktop has made is shown, if it has.
+// (a video, a document) the one the desktop has made is shown, if it has; Windows is asked to make it.
 #pragma once
 
 #include "slowreads.h"
