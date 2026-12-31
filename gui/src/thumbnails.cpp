@@ -101,7 +101,18 @@ QImage fromShell(const QString &path, int px) {
     if (SUCCEEDED(SHCreateItemFromParsingName(name, nullptr, IID_PPV_ARGS(&item)))) {
         HBITMAP bitmap = nullptr;
         if (SUCCEEDED(item->GetImage(SIZE{px, px}, static_cast<SIIGBF>(only), &bitmap)) && bitmap) {
-            image = QImage::fromHBITMAP(bitmap);
+            // Copied here, the top line first: QImage::fromHBITMAP makes what is transparent black.
+            BITMAP about = {};
+            if (GetObjectW(bitmap, sizeof about, &about) && about.bmBitsPixel == 32) {
+                image = QImage(about.bmWidth, about.bmHeight, QImage::Format_ARGB32_Premultiplied);
+                BITMAPINFO as = {};
+                as.bmiHeader = {sizeof as.bmiHeader, about.bmWidth, -about.bmHeight, 1, 32, BI_RGB, 0, 0, 0, 0, 0};
+                const HDC screen = GetDC(nullptr);
+                if (!image.isNull() && !GetDIBits(screen, bitmap, 0, static_cast<UINT>(about.bmHeight), image.bits(), &as, DIB_RGB_COLORS)) image = {};
+                ReleaseDC(nullptr, screen);
+            } else {
+                image = QImage::fromHBITMAP(bitmap);
+            }
             DeleteObject(bitmap);
         }
         item->Release();
