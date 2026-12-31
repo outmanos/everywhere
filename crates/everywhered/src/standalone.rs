@@ -7110,59 +7110,85 @@ f: network
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// A small change buffer that fills while the watch is held up: with Rescan on full buffer the tree is read again,
-    /// without it the backend only says so.
+    #[cfg(windows)]
+    fn watched_folder(name: &str) -> (Arc<FolderIndex>, PathBuf) {
+        let root = std::env::temp_dir().join(format!(
+            "everywhere-standalone-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let state = folder_index(Some(root.clone()), None);
+        (state, root)
+    }
+
+    /// Changes that come while the backend is busy wait outside the system's buffer: none is lost, and nothing is
+    /// scanned again for them.
+    #[cfg(windows)]
+    #[test]
+    fn a_burst_while_the_backend_is_busy_needs_no_scan() {
+        let (state, root) = watched_folder("burst");
+        crate::windows_watch::start(&state);
+        state.rescan();
+        wait_for_scan(&state);
+        std::thread::sleep(Duration::from_millis(300));
+        let before = state.current.read().unwrap().scan;
+        {
+            // The first batch waits on this lock; the names of the rest take several times the buffer.
+            let _held = state.live_lock.lock().unwrap();
+            std::fs::write(root.join("first.txt"), b"x").unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            for i in 0..1500 {
+                std::fs::write(root.join(format!("burst-file-with-a-long-name-{i:05}.txt")), b"x").unwrap();
+            }
+        }
+        let started = std::time::Instant::now();
+        loop {
+            let current = Arc::clone(&state.current.read().unwrap());
+            let index = current.index.as_ref().unwrap();
+            let found = index.search("burst-file-with-a-long-name", Default::default()).len();
+            assert_eq!(current.scan, before, "nothing is scanned again");
+            if found == 1500 {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(15), "only {found} of 1500 were found");
+            drop(current);
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A change buffer that was full all the same: with Rescan on full buffer the tree is read again, without it the
+    /// backend only says so.
     #[cfg(windows)]
     #[test]
     fn a_full_change_buffer_rescans_only_when_asked() {
         for rescan_on_full in [true, false] {
-            let root = std::env::temp_dir().join(format!(
-                "everywhere-standalone-buffer-{rescan_on_full}-{}-{}",
-                std::process::id(),
-                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-            ));
-            std::fs::create_dir_all(&root).unwrap();
-            let state = folder_index(Some(root.clone()), None);
-            let watch = local::WatchSetting { buffer_kb: 4, rescan_on_full, fast_rescan: false };
-            state.set_extra(
-                vec![local::FolderSetting {
-                    path: root.clone(),
-                    monitor: true,
-                    subfolders: true,
-                    rescan_minutes: 0,
-                    schedule: None,
-                    watch,
-                }],
-                Vec::new(),
-            );
-            assert_eq!(state.watch_setting(&root), watch);
-            crate::windows_watch::start(&state);
+            let (state, root) = watched_folder("full");
             state.rescan();
             wait_for_scan(&state);
-            std::thread::sleep(Duration::from_millis(300));
             let before = state.current.read().unwrap().scan;
-            {
-                // The watch's first batch waits on this lock, so it does not read while the burst fills its buffer.
-                let _held = state.live_lock.lock().unwrap();
-                std::fs::write(root.join("first.txt"), b"x").unwrap();
-                std::thread::sleep(Duration::from_millis(300));
-                for i in 0..1500 {
-                    std::fs::write(root.join(format!("burst-file-with-a-long-name-{i:05}.txt")), b"x")
-                        .unwrap();
-                }
-            }
-            let started = std::time::Instant::now();
-            let rescanned = loop {
-                if state.current.read().unwrap().scan > before {
-                    break true;
-                }
-                if started.elapsed() > Duration::from_secs(if rescan_on_full { 15 } else { 3 }) {
-                    break false;
-                }
-                std::thread::sleep(Duration::from_millis(50));
+            let (sender, batches) = std::sync::mpsc::channel();
+            let follower = {
+                let (state, root) = (Arc::clone(&state), root.clone());
+                std::thread::spawn(move || {
+                    crate::windows_watch::follow_batches(
+                        &state,
+                        &root,
+                        rescan_on_full,
+                        &batches,
+                        &Default::default(),
+                    )
+                })
             };
-            assert_eq!(rescanned, rescan_on_full, "rescan on full buffer {rescan_on_full}");
+            sender.send(Ok(Vec::new())).unwrap();
+            // Longer than the follower waits for the next batch, after which it looks for what was lost.
+            std::thread::sleep(Duration::from_millis(1500));
+            drop(sender);
+            follower.join().unwrap();
             wait_for_scan(&state);
+            let rescanned = state.current.read().unwrap().scan > before;
+            assert_eq!(rescanned, rescan_on_full, "rescan on full buffer {rescan_on_full}");
             let _ = std::fs::remove_dir_all(&root);
         }
     }

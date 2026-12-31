@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use everywhere_core::{Change, FLAG_DIR, FLAG_SYMLINK, Perm, Stamps, WalkOptions};
@@ -53,6 +54,36 @@ pub(crate) fn start_from(
     }
 }
 
+/// How many changes may wait to be looked at, some 200 bytes each.
+const MOST_WAITING: usize = 500_000;
+
+/// When the drives are read again after changes were lost: at once the first time, then ever less often while it goes on
+/// happening. Each time takes as much memory again as the index, and keeps the disks busy.
+#[derive(Default)]
+struct Lost {
+    noted: bool,
+    last: Option<std::time::Instant>,
+    gap: Duration,
+}
+
+impl Lost {
+    fn note(&mut self) {
+        self.noted = true;
+    }
+
+    fn due(&mut self, now: std::time::Instant) -> bool {
+        let since = self.last.map(|last| now.saturating_duration_since(last));
+        if !self.noted || since.is_some_and(|since| since < self.gap) {
+            return false;
+        }
+        let calm = since.is_none_or(|since| since > self.gap * 4);
+        self.gap = if calm { Duration::from_secs(60) } else { (self.gap * 2).min(Duration::from_secs(1800)) };
+        self.last = Some(now);
+        self.noted = false;
+        true
+    }
+}
+
 fn run(state: Arc<FolderIndex>, root: PathBuf) {
     let setting = state.watch_setting(&root);
     let watch = match RecursiveWatch::with_buffer(&root, setting.buffer_kb as usize * 1024) {
@@ -62,20 +93,75 @@ fn run(state: Arc<FolderIndex>, root: PathBuf) {
             return;
         }
     };
+    // Read in a thread of its own: while a batch is looked at and applied, the system goes on filling the buffer, and one
+    // that is full costs a scan of everything.
+    let waiting = Arc::new(AtomicUsize::new(0));
+    let (sender, batches) = std::sync::mpsc::channel();
+    let reader = {
+        let waiting = Arc::clone(&waiting);
+        move || {
+            loop {
+                let mut batch = watch.next();
+                let failed = batch.is_err();
+                if let Ok(changes) = &mut batch {
+                    // Too many to keep: as a full buffer.
+                    if waiting.load(Ordering::Relaxed) > MOST_WAITING {
+                        changes.clear();
+                    }
+                    waiting.fetch_add(changes.len(), Ordering::Relaxed);
+                }
+                if sender.send(batch).is_err() {
+                    return;
+                }
+                if failed {
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+            }
+        }
+    };
+    if let Err(error) = std::thread::Builder::new().name("everywhere-changes".into()).spawn(reader) {
+        eprintln!("everywhere: no live updates for {}: {error}", root.display());
+        return;
+    }
+    follow_batches(&state, &root, setting.rescan_on_full, &batches, &waiting);
+}
+
+type Batch = std::io::Result<Vec<(u32, PathBuf)>>;
+
+/// Applies what a watch reports until it ends. An empty batch is a buffer that was full.
+pub(crate) fn follow_batches(
+    state: &Arc<FolderIndex>,
+    root: &Path,
+    rescan_on_full: bool,
+    batches: &std::sync::mpsc::Receiver<Batch>,
+    waiting: &AtomicUsize,
+) {
     // Removals of the last moments: a move to another folder is reported as a removal and an addition, often in two
     // batches.
     let mut removed: Vec<(std::time::Instant, PathBuf)> = Vec::new();
+    let mut lost = Lost::default();
     loop {
-        match watch.next() {
+        if lost.due(std::time::Instant::now()) {
+            state.rescan();
+        }
+        let batch = match batches.recv_timeout(Duration::from_secs(1)) {
+            Ok(batch) => batch,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+        };
+        if let Ok(changes) = &batch {
+            waiting.fetch_sub(changes.len(), Ordering::Relaxed);
+        }
+        match batch {
             // The buffer filled before it was read: what changed is not known. Read the tree again, or (Rescan on full
             // buffer off) say so and go on.
             Ok(batch) if batch.is_empty() => {
-                if setting.rescan_on_full {
+                if rescan_on_full {
                     eprintln!(
                         "everywhere: the change buffer of {} was full; reading it again",
                         root.display()
                     );
-                    state.rescan();
+                    lost.note();
                 } else {
                     eprintln!(
                         "everywhere: the change buffer of {} was full; some changes were missed",
@@ -123,8 +209,7 @@ fn run(state: Arc<FolderIndex>, root: PathBuf) {
                     "everywhere: change notifications for {} stopped: {error}; reading the tree again",
                     root.display()
                 );
-                state.rescan();
-                std::thread::sleep(Duration::from_secs(2));
+                lost.note();
             }
         }
     }
@@ -398,4 +483,32 @@ fn slashed(mut path: Vec<u8>) -> Vec<u8> {
         }
     }
     path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lost_changes_are_made_up_for_ever_less_often() {
+        let start = std::time::Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut lost = Lost::default();
+        assert!(!lost.due(at(0)));
+        lost.note();
+        assert!(lost.due(at(1)), "at once");
+        assert!(!lost.due(at(200)), "and once for each time");
+        lost.note();
+        assert!(lost.due(at(201)));
+        lost.note();
+        assert!(!lost.due(at(250)));
+        assert!(lost.due(at(322)), "what waited is not forgotten");
+        lost.note();
+        assert!(!lost.due(at(500)));
+        assert!(lost.due(at(570)));
+        lost.note();
+        assert!(lost.due(at(10_000)));
+        lost.note();
+        assert!(lost.due(at(10_061)), "after a calm time it starts over");
+    }
 }
