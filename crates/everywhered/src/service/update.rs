@@ -157,7 +157,7 @@ impl State {
         if cache.get(caller).is_some_and(|(_, kept)| Arc::ptr_eq(kept, &h.totals)) {
             cache.remove(caller);
         }
-        let folders = index.follow_totals(Arc::make_mut(&mut h.totals), &visible, &ids);
+        let folders = index.follow_totals(Arc::make_mut(&mut h.totals), Some(&visible), &ids);
         cache.insert(caller.clone(), (version, h.totals.clone()));
         drop(cache);
         ids.extend(folders);

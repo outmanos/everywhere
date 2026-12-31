@@ -24,6 +24,7 @@ use everywhere_core::query::{ResultOptions, result_options};
 use everywhere_core::savefile;
 use everywhere_core::{Change, Index, NameOrder, QueryOptions, SortKey};
 
+use crate::changelog::{ChangeLog, Changed};
 use crate::local::{self, Journal, KeptHashes, Limits, LocalReader, RunBook, Stop};
 #[cfg(not(windows))]
 use everywhere_core::{WalkOptions, walk};
@@ -33,12 +34,57 @@ struct Snapshot {
     index: Option<Index>,
     totals: Arc<Vec<u64>>,
     /// Worked out when the index is made, so sorting a broad search by name is a sort of numbers.
-    name_order: NameOrder,
+    /// Entries that came since have no place in it until somebody sorts by name (`Snapshot::names`).
+    name_order: RwLock<NameOrder>,
     version: u64,
     /// Counts the scans that made an index: entries keep their numbers through live changes, not through a scan.
     scan: u64,
+    /// Counts the changes made to a copy of the index because a search still looked at it (`change_current`).
+    copies: u64,
     error: Option<String>,
 }
+
+impl Snapshot {
+    /// The snapshot of an index that was just made or read, to be changed in place from here on.
+    fn of(mut index: Index) -> Self {
+        index.keep_children();
+        Self {
+            totals: Arc::new(index.folder_totals()),
+            name_order: RwLock::new(index.name_order()),
+            index: Some(index),
+            ..Self::default()
+        }
+    }
+
+    /// The name order with every entry of `index`, which is this snapshot's, in it.
+    fn names(&self, index: &Index) -> std::sync::RwLockReadGuard<'_, NameOrder> {
+        {
+            let names = self.name_order.read().unwrap_or_else(|e| e.into_inner());
+            if names.fits(index.len()) {
+                return names;
+            }
+        }
+        {
+            let mut names = self.name_order.write().unwrap_or_else(|e| e.into_inner());
+            let added: Vec<u32> = (names.entries() as u32..index.len() as u32).collect();
+            if !added.is_empty() {
+                names.insert(index, &added);
+            }
+        }
+        self.name_order.read().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Which index a connection's list is of. The list keeps numbers of entries and not the index itself, which would stay
+/// in memory with it: live changes keep the numbers, and after another scan the list is searched again.
+#[derive(Clone, Copy)]
+struct Searched {
+    version: u64,
+    scan: u64,
+}
+
+/// How long the index from before a scan stays for the lists shown from it.
+const REPLACED_KEPT: Duration = Duration::from_secs(20);
 
 /// A property's fast sort: the records' generation and the snapshot version it was made at, and the order.
 type PropOrder = (u64, u64, Vec<u32>);
@@ -78,6 +124,9 @@ pub(crate) struct FolderIndex {
     #[cfg(windows)]
     source: std::sync::Mutex<crate::windows_index::Source>,
     current: RwLock<Arc<Snapshot>>,
+    /// The index a scan replaced, and since when, for the lists still shown from it: the window sends its selection by
+    /// places in them before it searches again, which it does within seconds (`REPLACED_KEPT`).
+    replaced: Mutex<Option<(Instant, Arc<Snapshot>)>>,
     /// The connections there are, for `Request::Cancel`.
     connections: Mutex<Vec<std::sync::Weak<Stop>>>,
     scanning: AtomicBool,
@@ -104,6 +153,10 @@ pub(crate) struct FolderIndex {
     renames: Mutex<Vec<(Vec<u8>, Vec<u8>)>>,
     /// One writer at a time: a scan that swaps the index in, or a batch of watch changes on top of it.
     live_lock: Mutex<()>,
+    /// The entries each batch of live changes touched, for `Request::Update` and the property reader.
+    changes: Mutex<ChangeLog>,
+    /// Up to where every file was looked at for its properties: the scan, the version and the number of entries.
+    props_looked: Mutex<Option<(u64, u64, u32)>>,
     /// Until when the next batch of changes waits after the last one.
     rest_until: Mutex<Option<Instant>>,
     /// Media and document properties read from the files (`album:`, `width:` ...), matched to the snapshot whose
@@ -230,16 +283,7 @@ impl FolderIndex {
             .filter(|index| cache_fits(index, root.as_deref()))
             // A label may have changed since the index was saved.
             .map(refresh_volume_labels)
-            .map(|index| {
-                Arc::new(Snapshot {
-                    totals: Arc::new(index.folder_totals()),
-                    name_order: index.name_order(),
-                    index: Some(index),
-                    version: 1,
-                    scan: 0,
-                    error: None,
-                })
-            })
+            .map(|index| Arc::new(Snapshot { version: 1, ..Snapshot::of(index) }))
             .unwrap_or_default();
         Arc::new(Self {
             root,
@@ -267,6 +311,9 @@ impl FolderIndex {
             journaled_early: Mutex::new(std::collections::HashSet::new()),
             renames: Mutex::new(Vec::new()),
             live_lock: Mutex::new(()),
+            replaced: Mutex::new(None),
+            changes: Mutex::new(ChangeLog::default()),
+            props_looked: Mutex::new(None),
             rest_until: Mutex::new(None),
             props: RwLock::new(props),
             props_version: AtomicU64::new(u64::MAX),
@@ -335,6 +382,7 @@ impl FolderIndex {
             .unwrap_or_else(|| format!("{:?}", local::PropSettings::default()));
         if before != signature {
             *self.props.write().unwrap_or_else(|e| e.into_inner()) = PropStore::new();
+            *self.props_looked.lock().unwrap_or_else(|e| e.into_inner()) = None;
             self.props_version.store(u64::MAX, Ordering::Release);
             self.props_scan.store(u64::MAX, Ordering::Release);
             self.props_generation.fetch_add(1, Ordering::AcqRel);
@@ -777,9 +825,10 @@ impl FolderIndex {
         Ok(index)
     }
 
-    /// What identifies a snapshot for the orderings: a scan and the live changes since.
+    /// What identifies an index for the orderings, which follow its live changes (`apply_to`). A copy is another one: a
+    /// search may still put the orderings of the old one in order.
     fn epoch(snapshot: &Snapshot) -> u64 {
-        snapshot.version ^ (snapshot.scan << 40)
+        snapshot.copies ^ (snapshot.scan << 40)
     }
 
     /// Builds the fast sorts' orderings for the current snapshot when they are not ready; true when any was built.
@@ -795,7 +844,7 @@ impl FolderIndex {
         let mut built = false;
         for key in keys {
             if !orders.ready(key, epoch) {
-                built |= orders.prepare(index, key, epoch, Some(&snapshot.name_order));
+                built |= orders.prepare(index, key, epoch, Some(&snapshot.names(index)));
             }
         }
         built
@@ -848,21 +897,47 @@ impl FolderIndex {
     }
 
     /// One pass of the property reader: a batch of media and document files whose properties are missing or out of
-    /// date is read and recorded. Returns whether there may be more; walks the index from where it stopped, so a
-    /// large index is read through once rather than searched from the start for each batch.
+    /// date is read and recorded. Returns whether there may be more. After a scan the index is walked from where the last
+    /// pass stopped; once all of it was looked at, only what changed since is.
     pub(crate) fn read_properties(&self) -> bool {
         const BATCH: usize = 256;
-        let snapshot = Arc::clone(&self.current.read().unwrap_or_else(|e| e.into_inner()));
+        /// With more changed entries than this the index is walked again.
+        const FEW: usize = 4096;
+        let current = || Arc::clone(&self.current.read().unwrap_or_else(|e| e.into_inner()));
+        let snapshot = current();
         let Some(index) = snapshot.index.as_ref() else { return false };
-        let n = index.len() as u32;
+        let (n, scan, version) = (index.len() as u32, snapshot.scan, snapshot.version);
         if n == 0 {
             return false;
         }
         let settings = self.prop_rules.read().unwrap_or_else(|e| e.into_inner()).0.clone();
         let sources = Arc::clone(&self.prop_sources.read().unwrap_or_else(|e| e.into_inner()));
         let folders_wanted = settings.wants_folders();
+        // What changed since every entry was looked at; None when that is too much or was not done yet.
+        let looked = *self.props_looked.lock().unwrap_or_else(|e| e.into_inner());
+        let mut few: Option<Vec<u32>> = looked.filter(|&(of, ..)| of == scan).and_then(|(_, since, had)| {
+            if since == version {
+                return Some(Vec::new());
+            }
+            let changed = self.changes.lock().unwrap_or_else(|e| e.into_inner()).since(since)?;
+            let mut ids = changed.modified;
+            ids.extend(changed.removed);
+            ids.retain(|&id| id < had);
+            ids.extend(had..n);
+            (ids.len() <= FEW).then_some(ids)
+        });
+        if few.as_ref().is_some_and(Vec::is_empty) && looked == Some((scan, version, n)) {
+            return false;
+        }
         let mut metadata = self.metadata_files.lock().unwrap_or_else(|e| e.into_inner());
-        let (changed, ini_changed) = metadata.refresh(index, snapshot.version, &sources);
+        // Finding the metadata files is a pass over every name and a look at each on the disk: only when one of them may
+        // have changed.
+        let same = few.as_ref().is_some_and(|ids| metadata.untouched(index, ids, &sources));
+        let (changed, ini_changed) =
+            if same { Default::default() } else { metadata.refresh(index, version, &sources) };
+        if !changed.is_empty() || !ini_changed.is_empty() || sources.names_entries() {
+            few = None;
+        }
         if !ini_changed.is_empty() {
             drop(self.props_for(&snapshot));
             let mut store = self.props.write().unwrap_or_else(|e| e.into_inner());
@@ -882,13 +957,17 @@ impl FolderIndex {
             }
             self.props_generation.fetch_add(1, Ordering::AcqRel);
         }
-        let work: Vec<(u32, Vec<u8>, Vec<u8>)> = {
+        struct Work {
+            id: u32,
+            path: Vec<u8>,
+            ext: Vec<u8>,
+            folder: bool,
+            stamp: (u64, i64),
+        }
+        let (work, more) = {
             let props = self.props_for(&snapshot);
-            let start = self.props_cursor.load(Ordering::Relaxed) % n;
             let mut work = Vec::new();
-            let mut looked = 0u32;
-            let mut id = start;
-            while looked < n && work.len() < BATCH {
+            let mut look = |id: u32| {
                 // A file of a kind that is read, or any file or folder a metadata file gives values for.
                 let ext = local::property_extension(index, id).or_else(|| {
                     let wanted = !index.is_dir(id) || folders_wanted;
@@ -902,51 +981,82 @@ impl FolderIndex {
                 {
                     let path = index.path_bytes(id);
                     if self.property_wanted(index, id, &path) {
-                        work.push((id, path, ext));
+                        let stamp = (index.size(id), index.content_date(id));
+                        work.push(Work { id, path, ext, folder: index.is_dir(id), stamp });
                     }
                 }
-                id = (id + 1) % n;
-                looked += 1;
+                work.len()
+            };
+            if let Some(ids) = few {
+                for id in ids {
+                    look(id);
+                }
+                (work, false)
+            } else {
+                let mut id = self.props_cursor.load(Ordering::Relaxed) % n;
+                let (mut seen, mut found) = (0u32, 0);
+                while seen < n && found < BATCH {
+                    found = look(id);
+                    id = (id + 1) % n;
+                    seen += 1;
+                }
+                self.props_cursor.store(id, Ordering::Relaxed);
+                (work, seen < n)
             }
-            self.props_cursor.store(id, Ordering::Relaxed);
-            work
         };
-        if work.is_empty() {
-            return false;
-        }
-        let more = work.len() == BATCH;
+        // Not kept while the files are read: changes go into the index meanwhile, and would have to copy it.
+        drop(snapshot);
         let mut found = Vec::with_capacity(work.len());
-        for (k, (id, path, ext)) in work.into_iter().enumerate() {
+        for Work { id, path, ext, folder, stamp } in work {
+            let began = Instant::now();
             // A file that cannot be read or understood is recorded as empty, so it is not tried again until it changes.
             let mut props = (!ext.is_empty())
                 .then(|| std::fs::File::open(local::fs_path(&path)).ok())
                 .flatten()
                 .and_then(|file| {
+                    #[cfg(windows)]
+                    everywhere_sys::read_when_idle(&file);
                     let len = file.metadata().ok()?.len();
                     extract(&file, len, &ext)
                 })
                 .unwrap_or_default();
-            sources.gather(&metadata, index, id, &mut props);
+            {
+                // Numbers mean the same entries until the next scan.
+                let snapshot = current();
+                let Some(index) = snapshot.index.as_ref().filter(|_| snapshot.scan == scan) else {
+                    return true;
+                };
+                sources.gather(&metadata, index, id, &mut props);
+            }
             // Only the properties the Properties page keeps, for files or for folders.
             if settings.indexed.is_some() {
-                let folder = index.is_dir(id);
                 props = everywhere_core::props::keep(&props, |field| settings.kept(field, folder));
             }
-            props.size = index.size(id);
-            props.mtime = index.content_date(id);
+            // As the index had it before the reading: a file that changed meanwhile is read again.
+            (props.size, props.mtime) = stamp;
             found.push((id, props));
-            if k % 16 == 15 {
-                std::thread::sleep(Duration::from_millis(5)); // reading is not urgent
+            // Reading is not urgent: the drive is left alone for three times as long as it was read.
+            if !cfg!(test) {
+                std::thread::sleep(
+                    (began.elapsed() * 3).clamp(Duration::from_millis(1), Duration::from_secs(1)),
+                );
             }
         }
-        // Recorded only against the snapshot they were read from; a newer one is matched again by path later.
-        if self.current.read().unwrap_or_else(|e| e.into_inner()).version == snapshot.version {
+        if !found.is_empty() {
+            let snapshot = current();
+            let Some(index) = snapshot.index.as_ref().filter(|_| snapshot.scan == scan) else { return true };
+            drop(self.props_for(&snapshot));
             let mut store = self.props.write().unwrap_or_else(|e| e.into_inner());
             for (id, props) in found {
-                store.insert(index, id, props);
+                if !index.is_deleted(id) {
+                    store.insert(index, id, props);
+                }
             }
             self.props_dirty.store(true, Ordering::Release);
             self.props_generation.fetch_add(1, Ordering::AcqRel);
+        }
+        if !more {
+            *self.props_looked.lock().unwrap_or_else(|e| e.into_inner()) = Some((scan, version, n));
         }
         more
     }
@@ -1413,11 +1523,7 @@ impl FolderIndex {
         let index = if excludes.is_empty() { index } else { index.filtered(excludes) };
         let mut index = with_volume_labels(index);
         index.omit(self.omit.load(Ordering::Relaxed));
-        let mut snapshot = Snapshot {
-            totals: Arc::new(index.folder_totals()),
-            name_order: index.name_order(),
-            ..Snapshot::default()
-        };
+        let mut snapshot = Snapshot::of(index);
         let _writer = self.live_lock.lock().unwrap_or_else(|error| error.into_inner());
         let mut current = self.current.write().unwrap_or_else(|e| e.into_inner());
         snapshot.version = current.version.wrapping_add(1);
@@ -1425,9 +1531,13 @@ impl FolderIndex {
         // They stay waiting for the whole index too.
         let mut changes = self.pending.lock().unwrap_or_else(|e| e.into_inner()).clone();
         changes.sort_by_key(|change| change_path(change).len());
-        let changes = self.within_settings(&index, changes);
-        self.apply_to(&mut snapshot, index, &changes);
-        *current = Arc::new(snapshot);
+        if let Some(index) = snapshot.index.take() {
+            let changes = self.within_settings(&index, changes);
+            self.apply_to(&mut snapshot, index, &changes);
+        }
+        let old = std::mem::replace(&mut *current, Arc::new(snapshot));
+        drop(current);
+        self.keep_replaced(old);
     }
 
     /// Scans again after a while for the drives that could not be read; the others keep their part. After half a minute
@@ -1722,16 +1832,45 @@ impl FolderIndex {
         }
     }
 
-    /// Changes a copy of the current snapshot, which then takes its place: with millions of files that takes most of a
-    /// second, and no search waits for it. The caller holds `live_lock`, so nobody else changes it meanwhile.
+    /// Keeps the index a scan replaced for a while.
+    fn keep_replaced(&self, old: Arc<Snapshot>) {
+        if old.index.is_some() {
+            *self.replaced.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), old));
+        }
+    }
+
+    /// Lets go of the index a scan replaced once the lists had time to move on. A window asks something each second.
+    fn forget_replaced(&self) {
+        let mut replaced = self.replaced.lock().unwrap_or_else(|e| e.into_inner());
+        if replaced.as_ref().is_some_and(|(since, _)| since.elapsed() > REPLACED_KEPT) {
+            *replaced = None;
+        }
+    }
+
+    /// Changes the current snapshot. In place, once no search looks at it: that takes milliseconds, and there is one index
+    /// in memory. A search that takes longer (one that reads files) keeps the index it began with, and a copy is changed
+    /// and takes its place. The caller holds `live_lock`, so nobody else changes it meanwhile.
     fn change_current(&self, change: impl FnOnce(&mut Snapshot)) {
+        const PATIENCE: Duration = Duration::from_millis(300);
+        let began = Instant::now();
+        while began.elapsed() < PATIENCE {
+            {
+                let mut current = self.current.write().unwrap_or_else(|error| error.into_inner());
+                if let Some(snapshot) = Arc::get_mut(&mut current) {
+                    change(snapshot);
+                    return;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(3));
+        }
         let current = Arc::clone(&self.current.read().unwrap_or_else(|error| error.into_inner()));
         let mut next = Snapshot {
             index: current.index.clone(),
-            totals: Arc::clone(&current.totals),
-            name_order: current.name_order.clone(),
+            totals: Arc::new(current.totals.to_vec()),
+            name_order: RwLock::new(current.name_order.read().unwrap_or_else(|e| e.into_inner()).clone()),
             version: current.version,
             scan: current.scan,
+            copies: current.copies.wrapping_add(1),
             error: current.error.clone(),
         };
         drop(current);
@@ -1745,17 +1884,42 @@ impl FolderIndex {
 
     /// Puts `changes` (parents first) into `index` and makes it the snapshot's, as a new version.
     fn apply_to(&self, snapshot: &mut Snapshot, index: Index, changes: &[Change]) {
-        let before = index.len();
+        let before = index.len() as u32;
+        let (mut modified, mut removed) = (Vec::new(), Vec::new());
+        for change in changes {
+            match change {
+                Change::Upsert { path, .. } | Change::Dates { path, .. } => modified.push(path.as_slice()),
+                Change::Remove { path } => removed.push(path.as_slice()),
+            }
+        }
+        let known = |paths: &[&[u8]]| -> Vec<u32> { index.find_paths(paths).into_iter().flatten().collect() };
+        let (mut modified, mut removed) = (known(&modified), known(&removed));
         let (mut next, _) = index.apply_noting_recent(changes, self.recent.load(Ordering::Relaxed));
         next.omit(self.omit.load(Ordering::Relaxed));
-        // New entries have no place in the name order yet; add them so the fast name sort keeps fitting.
-        if next.len() > before {
-            let added: Vec<u32> = (before as u32..next.len() as u32).collect();
-            snapshot.name_order.insert(&next, &added);
-        }
-        snapshot.totals = Arc::new(next.folder_totals());
-        snapshot.index = Some(next);
+        // A file in the place of a folder, or the other way round, is a new entry, and the old one is gone; one added by
+        // these changes may be gone again as well.
+        removed.extend(modified.iter().copied().filter(|&id| next.is_deleted(id)));
+        let gone =
+            removed.iter().copied().chain((before..next.len() as u32).filter(|&id| next.is_deleted(id)));
+        let folders: Vec<u32> = gone.filter(|&id| next.is_dir(id)).collect();
         snapshot.version = snapshot.version.wrapping_add(1);
+        // New entries have no place in the name order yet: they get it when somebody sorts by name.
+        let epoch = Self::epoch(snapshot);
+        self.orders.lock().unwrap_or_else(|e| e.into_inner()).update(&next, epoch, &modified);
+        // The folders whose size changed with what is in them are told of as well.
+        if folders.is_empty() {
+            let touched: Vec<u32> = modified.iter().chain(&removed).copied().collect();
+            modified.extend(next.follow_totals(Arc::make_mut(&mut snapshot.totals), None, &touched));
+        } else {
+            removed.extend(next.removed_with(&folders));
+            let totals = next.folder_totals();
+            let differs = |&id: &u32| next.is_dir(id) && snapshot.totals[id as usize] != totals[id as usize];
+            modified.extend((0..before).filter(differs));
+            snapshot.totals = Arc::new(totals);
+        }
+        snapshot.index = Some(next);
+        let changed = Changed { modified, removed };
+        self.changes.lock().unwrap_or_else(|e| e.into_inner()).add(snapshot.version, changed);
     }
 
     pub(crate) fn rescan(self: &Arc<Self>) -> Response {
@@ -1804,12 +1968,7 @@ impl FolderIndex {
             });
             // The version and scan are given when it is served: live changes made new versions meanwhile.
             let mut snapshot = match result {
-                Ok(index) => Snapshot {
-                    totals: Arc::new(index.folder_totals()),
-                    name_order: index.name_order(),
-                    index: Some(index),
-                    ..Snapshot::default()
-                },
+                Ok(index) => Snapshot::of(index),
                 Err(error) => Snapshot { error: Some(error.to_string()), ..Snapshot::default() },
             };
             // Keep what the scan found for the next start, before it is served. A scan that kept drives' parts is kept
@@ -1852,7 +2011,7 @@ impl FolderIndex {
                     &mut *state.current.write().unwrap_or_else(|e| e.into_inner()),
                     Arc::new(snapshot),
                 );
-                drop(old);
+                state.keep_replaced(old);
                 state.scanning.store(false, Ordering::SeqCst);
                 *state.drives_read.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 // The drives read again follow their journals from where the scan started; the kept ones from where
@@ -2126,7 +2285,7 @@ struct Session {
     ordered: usize,
     /// The index the last search's hits are numbered in: a selection names rows of that search even when the
     /// index has moved on since (on a whole drive it does all the time).
-    searched: Option<Arc<Snapshot>>,
+    searched: Option<Searched>,
     /// The list this connection searches instead of the folder index, and the text of one being sent.
     list: Option<Arc<FileList>>,
     building: Option<(String, Vec<u8>)>,
@@ -2196,19 +2355,18 @@ fn refinement_domain(
 impl Session {
     /// A list by name is put in order only as far as rows were asked for: a request that names files by their places in
     /// it further down needs it in order there too, or it means other files. The rows that were shown stay where they are.
-    fn order_to(&mut self, need: usize) {
-        let (Some((key, hits, sorted)), Some(searched), None) =
-            (&mut self.results, &self.searched, &self.list)
+    fn order_to(&mut self, state: &FolderIndex, need: usize) {
+        let searched = self.listed(state);
+        let (Some((key, hits, sorted)), Some(searched), None) = (&mut self.results, &searched, &self.list)
         else {
             return;
         };
         if *sorted || self.ordered == 0 || need.min(hits.len()) <= self.ordered {
             return;
         }
-        if let Some(index) = searched.index.as_ref()
-            && searched.name_order.fits(index.len())
-        {
-            *sorted = searched.name_order.sort_top(index, hits, key.flags & DESCENDING != 0, self.mix, None);
+        if let Some(index) = searched.index.as_ref() {
+            *sorted =
+                searched.names(index).sort_top(index, hits, key.flags & DESCENDING != 0, self.mix, None);
             self.ordered = hits.len();
         }
     }
@@ -2365,10 +2523,14 @@ impl Session {
         if self.list.is_some() {
             return Response::Error("a file list does not change".into());
         }
-        let (Some((key, hits, _)), Some(old)) = (self.results.as_ref(), self.searched.clone()) else {
+        let (Some((key, hits, _)), Some(old)) = (self.results.as_ref(), self.searched) else {
             return Response::Error("no results".into());
         };
+        let renumbered = || Response::Error("the index was read again; search again".into());
         let current = Arc::clone(&state.current.read().unwrap_or_else(|e| e.into_inner()));
+        if current.scan != old.scan {
+            return renumbered();
+        }
         if current.version == old.version {
             return Response::Update {
                 total: hits.len() as u64,
@@ -2379,10 +2541,7 @@ impl Session {
                 rows: Vec::new(),
             };
         }
-        if current.scan != old.scan {
-            // The entries were numbered anew: the lists cannot be compared by number.
-            return Response::Error("the index was read again; search again".into());
-        }
+        drop(current);
         let search = |fresh: u8| Request::Search {
             query: key.query.clone(),
             flags: key.flags | fresh,
@@ -2406,25 +2565,19 @@ impl Session {
         }
         self.order_all = false;
         let Response::Results { total, version, .. } = answer else { return answer };
-        let (Some((_, after, _)), Some(new)) = (self.results.as_ref(), self.searched.clone()) else {
-            return Response::Error("no results".into());
+        // Another scan meanwhile numbered the entries anew.
+        if self.searched.is_none_or(|new| new.scan != old.scan) {
+            return renumbered();
+        }
+        let (Some((_, after, _)), Some(new)) = (self.results.as_ref(), self.listed(state)) else {
+            return renumbered();
         };
-        let (Some(old_index), Some(new_index)) = (old.index.as_ref(), new.index.as_ref()) else {
-            return Response::Error("no results".into());
+        let Some(new_index) = new.index.as_ref() else { return Response::Error("no results".into()) };
+        // An entry in both lists that changed since the old one: its row is sent again.
+        let Some(changed) = state.changes.lock().unwrap_or_else(|e| e.into_inner()).since(old.version) else {
+            return Response::Error("too many changes; search again".into());
         };
-        // An entry in both lists whose details differ: its row is sent again.
-        let differs = |id: u32| {
-            let i = id as usize;
-            i >= old_index.len()
-                || old.totals[i] != new.totals[i]
-                || old_index.mtime(id) != new_index.mtime(id)
-                || old_index.created(id) != new_index.created(id)
-                || old_index.accessed(id) != new_index.accessed(id)
-                || old_index.changed(id) != new_index.changed(id)
-                || old_index.recently_changed(id) != new_index.recently_changed(id)
-                || old_index.attributes(id) != new_index.attributes(id)
-                || old_index.flags(id) != new_index.flags(id)
-        };
+        let differs = |id: u32| changed.modified.binary_search(&id).is_ok();
         let diff = list_diff(&before, after, new_index.len(), &differs);
         if diff.inserted.len() + diff.updated.len() > MAX_ROWS as usize {
             return Response::Error("too many rows changed; search again".into());
@@ -2446,15 +2599,23 @@ impl Session {
         }
     }
 
-    /// The snapshot the last search of the index ran on (not one of a file list).
-    fn listed(&self) -> Option<Arc<Snapshot>> {
-        self.list.is_none().then(|| self.searched.clone()).flatten().filter(|s| s.index.is_some())
+    /// The index the numbers in the last search's list (not one of a file list) are of: as it is now, or for a short time
+    /// after a scan the one from before.
+    fn listed(&self, state: &FolderIndex) -> Option<Arc<Snapshot>> {
+        let searched = self.searched.filter(|_| self.list.is_none())?;
+        let current = Arc::clone(&state.current.read().unwrap_or_else(|e| e.into_inner()));
+        if current.scan == searched.scan {
+            return current.index.is_some().then_some(current);
+        }
+        let replaced = state.replaced.lock().unwrap_or_else(|e| e.into_inner());
+        replaced.as_ref().filter(|(_, old)| old.scan == searched.scan).map(|(_, old)| Arc::clone(old))
     }
 
     fn answer(&mut self, state: &Arc<FolderIndex>, request: Request) -> Response {
         // A cancel is for what was under way when it came.
         self.stop.asked.store(false, Ordering::Release);
         self.stop.enter(PHASE_QUERYING, 0);
+        state.forget_replaced();
         if !self.known {
             self.known = true;
             let mut connections = state.connections.lock().unwrap_or_else(|e| e.into_inner());
@@ -2539,12 +2700,12 @@ impl Session {
                 Response::Done
             }
             Request::Selection { ranges } => {
-                self.order_to(ranges.iter().map(|r| r.1 as usize + 1).max().unwrap_or(0));
+                self.order_to(state, ranges.iter().map(|r| r.1 as usize + 1).max().unwrap_or(0));
                 self.selected.clear();
                 // Positions in the last search's list, which must still be of this index for its numbers to mean anything.
                 // In a file list the numbers are the list's own, not the folder index's.
                 if let (Some((_, hits, _)), Some(searched), None) =
-                    (&self.results, &self.searched, &self.list)
+                    (&self.results, &self.listed(state), &self.list)
                     && let Some(index) = searched.index.as_ref()
                     && !hits.is_empty()
                 {
@@ -2614,15 +2775,12 @@ impl Session {
                 // A page of the list the window holds stays on that list, even when a file changed
                 // elsewhere and made a new index snapshot. Replacing it here would clear the
                 // selection and make the positions the window sends next mean other files.
-                let reuse = flags & FRESH == 0
-                    && self.results.as_ref().is_some_and(|(old, _, _)| old.same_search(&key))
-                    && self.searched.as_ref().is_some_and(|searched| searched.index.is_some());
-                let (snapshot, version) = if reuse {
-                    let held = self.searched.as_ref().expect("a list to page through");
-                    (Arc::clone(held), held.version)
-                } else {
-                    (snapshot, version)
-                };
+                let same = flags & FRESH == 0
+                    && self.results.as_ref().is_some_and(|(old, _, _)| old.same_search(&key));
+                let held = self.searched.filter(|_| same).zip(self.listed(state));
+                let reuse = held.is_some();
+                let (snapshot, version) =
+                    held.map_or((snapshot, version), |(searched, index)| (index, searched.version));
                 let index = snapshot.index.as_ref();
                 if let Some(index) = index {
                     let mut fresh = false;
@@ -2676,7 +2834,7 @@ impl Session {
                         self.shaping = result_options(&key.query, &options).unwrap_or_default();
                         self.results = Some((key, hits, false));
                         self.ordered = 0;
-                        self.searched = Some(Arc::clone(&snapshot));
+                        self.searched = Some(Searched { version: snapshot.version, scan: snapshot.scan });
                     }
                     // Where the kept selection is needs the whole list in order, not only the page asked for; so do
                     // `count:` (the first so many) and the `folders-first:` functions (folders before or after the rest).
@@ -2801,8 +2959,8 @@ impl Session {
                                 true
                             } else if let Some(column) = SortKey::from_code(sort) {
                                 if self.then.is_empty() {
-                                    if column == SortKey::Name && snapshot.name_order.fits(index.len()) {
-                                        snapshot.name_order.sort_top(
+                                    if column == SortKey::Name {
+                                        snapshot.names(index).sort_top(
                                             index,
                                             hits,
                                             descending,
@@ -2822,7 +2980,7 @@ impl Session {
                                             hits,
                                             Some(&snapshot.totals),
                                             self.mix,
-                                            Some(&snapshot.name_order),
+                                            Some(&snapshot.names(index)),
                                         )
                                     {
                                         // A fast sort: the ordering kept ready (for a broad search).
@@ -2921,8 +3079,8 @@ impl Session {
             }
             // The entries at these positions of the last search were opened from the program.
             Request::Ran { ranges } => {
-                self.order_to(ranges.iter().map(|r| r.1 as usize + 1).max().unwrap_or(0));
-                let (Some((_, hits, _)), Some(searched)) = (&self.results, &self.searched) else {
+                self.order_to(state, ranges.iter().map(|r| r.1 as usize + 1).max().unwrap_or(0));
+                let (Some((_, hits, _)), Some(searched)) = (&self.results, &self.listed(state)) else {
                     return Response::Error("no results".into());
                 };
                 let Some(index) = searched.index.as_ref() else {
@@ -2985,12 +3143,14 @@ impl Session {
             }
             Request::PropertyValues { name, offset, limit } => {
                 let limit = limit.min(MAX_HASH_ROWS);
-                self.order_to((offset as usize).saturating_add(limit as usize));
-                let snapshot = self.listed().unwrap_or(snapshot);
+                self.order_to(state, (offset as usize).saturating_add(limit as usize));
+                let listed = self.listed(state);
+                let same = listed.is_some();
+                let snapshot = listed.unwrap_or(snapshot);
                 let (Some((key, hits, _)), Some(index)) = (&self.results, snapshot.index.as_ref()) else {
                     return Response::Error("no results".into());
                 };
-                if key.version != snapshot.version {
+                if !same && key.version != snapshot.version {
                     return Response::Error("the results changed; search again".into());
                 }
                 let reader = LocalReader::new(index, self.limits).unless(&self.stop);
@@ -3037,14 +3197,16 @@ impl Session {
             // Numbers and hashes for the rows of the last search: run counts and dates from the history, hashes read
             // from the files (within the read limits).
             Request::Hashes { algo, offset, limit } if algo != TOTAL_SIZE => {
-                self.order_to(offset as usize + limit.min(MAX_HASH_ROWS) as usize);
+                self.order_to(state, offset as usize + limit.min(MAX_HASH_ROWS) as usize);
                 // The rows are entries of the snapshot the search ran on, which is kept: a file changed elsewhere
                 // since (all the time on a whole drive) does not make them mean other files.
-                let snapshot = self.listed().unwrap_or(snapshot);
+                let listed = self.listed(state);
+                let same = listed.is_some();
+                let snapshot = listed.unwrap_or(snapshot);
                 let (Some((key, hits, _)), Some(index)) = (&self.results, snapshot.index.as_ref()) else {
                     return Response::Error("no results".into());
                 };
-                if key.version != snapshot.version {
+                if !same && key.version != snapshot.version {
                     return Response::Error("the results changed; search again".into());
                 }
                 let rows = hits.iter().skip(offset as usize).take(limit.min(MAX_HASH_ROWS) as usize);
@@ -3142,12 +3304,15 @@ impl Session {
                 // All of it is the same in any order.
                 let whole = offset == 0 && self.results.as_ref().is_some_and(|r| limit as usize >= r.1.len());
                 if !whole {
-                    self.order_to((offset as usize).saturating_add(limit as usize));
+                    self.order_to(state, (offset as usize).saturating_add(limit as usize));
                 }
-                let snapshot = self.listed().unwrap_or(snapshot);
+                let listed = self.listed(state);
+                let same = listed.is_some();
+                let snapshot = listed.unwrap_or(snapshot);
                 let sum = match (&self.results, snapshot.index.as_ref()) {
                     (Some((key, hits, sorted)), Some(index))
-                        if key.version == snapshot.version && (whole || *sorted || self.ordered > 0) =>
+                        if (same || key.version == snapshot.version)
+                            && (whole || *sorted || self.ordered > 0) =>
                     {
                         hits.iter()
                             .skip(offset as usize)
@@ -3537,6 +3702,7 @@ pub(crate) fn run(mode: &str, mut args: impl Iterator<Item = std::ffi::OsString>
             // What cannot be saved is said on the error output, and saying it panics when the window that read it is
             // gone. The process ends all the same.
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| state.save_journal()));
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| state.save_properties()));
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| state.save_index_if_followed()));
             std::process::exit(0);
         });
@@ -3557,24 +3723,26 @@ pub(crate) fn run(mode: &str, mut args: impl Iterator<Item = std::ffi::OsString>
         }
         state.rescan();
     }
-    // What the journals changed is kept every few minutes, so a restart has little to replay.
+    // What the journals changed is kept every half hour and when the window closes: all of the index is written, and a
+    // start after a crash reads the rest from the journals.
     {
         let state = Arc::clone(&state);
         std::thread::spawn(move || {
             loop {
-                std::thread::sleep(Duration::from_secs(300));
+                std::thread::sleep(Duration::from_secs(1800));
                 state.save_index_if_followed();
             }
         });
     }
-    // Media and document properties are read in the background, a batch at a time, and kept every half minute.
+    // Media and document properties are read in the background, a batch at a time, and kept every ten minutes (all of
+    // them are written each time) and once there are no more.
     {
         let state = Arc::clone(&state);
         std::thread::spawn(move || {
             let mut saved = std::time::Instant::now();
             loop {
                 let more = state.read_properties();
-                if !more || saved.elapsed() > Duration::from_secs(30) {
+                if !more || saved.elapsed() > Duration::from_secs(600) {
                     state.save_properties();
                     saved = std::time::Instant::now();
                 }
@@ -3582,12 +3750,12 @@ pub(crate) fn run(mode: &str, mut args: impl Iterator<Item = std::ffi::OsString>
             }
         });
     }
-    // The journal changes with every live update; it is written a few seconds later, not on each one.
+    // The journal changes with every live update; all of it is written once a minute, and when the window closes.
     {
         let state = Arc::clone(&state);
         std::thread::spawn(move || {
             loop {
-                std::thread::sleep(Duration::from_secs(5));
+                std::thread::sleep(Duration::from_secs(60));
                 state.save_journal();
             }
         });
@@ -5554,26 +5722,318 @@ f: network
         }
     }
 
-    /// With millions of files a batch of changes takes most of a second: a search meanwhile gets the index of before.
+    /// What a big index with open lists takes while files change, by hand:
+    /// `ENTRIES=3000000 cargo test --release -p everywhered lists_and_changes -- --ignored --nocapture`.
+    #[cfg(target_os = "linux")]
     #[test]
-    fn a_search_does_not_wait_for_a_change() {
-        let state = Arc::new(folder_index(Some(std::env::temp_dir()), None));
-        let (started, wait) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
-        let changing = std::thread::spawn({
-            let state = Arc::clone(&state);
-            move || {
-                state.change_current(|snapshot| {
-                    started.0.send(()).unwrap();
-                    wait.1.recv().unwrap();
-                    snapshot.version += 1;
-                });
+    #[ignore = "a measurement"]
+    fn lists_and_changes_of_a_big_index() {
+        let entries: u32 = std::env::var("ENTRIES").ok().and_then(|n| n.parse().ok()).unwrap_or(300_000);
+        let memory = |what: &str| {
+            let text = std::fs::read_to_string("/proc/self/status").unwrap();
+            let of = |name: &str| {
+                let line = text.lines().find(|l| l.starts_with(name)).unwrap();
+                line.split_whitespace().nth(1).unwrap().parse::<u64>().unwrap() / 1024
+            };
+            println!("{what}: {} MB now, {} MB at most", of("VmRSS:"), of("VmHWM:"));
+        };
+        let mut b = everywhere_core::IndexBuilder::new();
+        let perm = everywhere_core::Perm::OPEN;
+        let stamps = everywhere_core::Stamps { created: 1, accessed: 1, changed: 1, ..Default::default() };
+        let dir = everywhere_core::FLAG_DIR;
+        let root = b.push_full(b"/made", everywhere_core::NO_PARENT, 0, 1, dir, perm, stamps).unwrap();
+        let mut folder = root;
+        for n in 1..entries {
+            if n % 20 == 1 {
+                folder =
+                    b.push_full(format!("folder {n}").as_bytes(), root, 0, 1, dir, perm, stamps).unwrap();
+            } else {
+                let name = format!("some file {:08x}.txt", n.wrapping_mul(2_654_435_761));
+                b.push_full(name.as_bytes(), folder, u64::from(n), 1, 0, perm, stamps).unwrap();
             }
+        }
+        let index = b.build();
+        let state = folder_index(Some(PathBuf::from("/made")), None);
+        *state.current.write().unwrap() = Arc::new(Snapshot { version: 1, scan: 1, ..Snapshot::of(index) });
+        memory("the index");
+        let search = |query: &str, sort: SortKey| Request::Search {
+            query: query.into(),
+            flags: FRESH,
+            sort: sort.code(),
+            utc_offset: 0,
+            offset: 0,
+            limit: 50,
+            match_options: 0,
+        };
+        let change = |n: u32| {
+            state.apply_live(vec![Change::Upsert {
+                path: format!("/made/folder 1/new {n}.txt").into_bytes(),
+                size: 5,
+                mtime: 2,
+                flags: 0,
+                perm,
+                stamps,
+            }]);
+        };
+        let mut sessions: Vec<Session> = (0..6).map(|_| Session::default()).collect();
+        for (n, session) in sessions.iter_mut().enumerate() {
+            session.answer(&state, search(&format!("file {n:x}"), SortKey::Name));
+            change(n as u32);
+        }
+        memory("six lists");
+        let (mut changed, mut updated, mut searched) = (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+        for n in 10..20 {
+            *state.rest_until.lock().unwrap() = None;
+            let began = Instant::now();
+            change(n);
+            changed += began.elapsed();
+            let began = Instant::now();
+            assert!(matches!(sessions[0].answer(&state, Request::Update), Response::Update { .. }));
+            updated += began.elapsed();
+            let began = Instant::now();
+            sessions[1].answer(&state, search("new", SortKey::Name));
+            searched += began.elapsed();
+        }
+        println!("a change {:?}, an update {:?}, a search {:?}", changed / 10, updated / 10, searched / 10);
+        memory("after more changes");
+    }
+
+    /// A batch of changes goes into the one index there is; while a search that takes long looks at it, into a copy that
+    /// takes its place, and no search waits for that.
+    #[test]
+    fn a_change_copies_the_index_only_while_a_search_looks_at_it() {
+        let state = folder_index(Some(std::env::temp_dir()), None);
+        let at = |state: &FolderIndex| Arc::as_ptr(&state.current.read().unwrap()) as usize;
+        let before = at(&state);
+        state.change_current(|snapshot| snapshot.version += 1);
+        assert_eq!((at(&state), state.current.read().unwrap().copies), (before, 0));
+        let looking = Arc::clone(&state.current.read().unwrap());
+        state.change_current(|snapshot| {
+            assert!(state.current.try_read().is_ok(), "nobody waits for the copy");
+            snapshot.version += 1;
         });
-        started.1.recv().unwrap();
-        let before = state.current.try_read().expect("nobody holds the index").version;
-        wait.0.send(()).unwrap();
-        changing.join().unwrap();
-        assert_eq!(state.current.read().unwrap().version, before + 1);
+        assert_ne!(at(&state), before);
+        assert_eq!((looking.version + 1, 1), {
+            let now = state.current.read().unwrap();
+            (now.version, now.copies)
+        });
+    }
+
+    /// A list open in a window does not keep an index of its own, and is followed by what changed.
+    #[test]
+    fn an_open_list_keeps_no_index() {
+        let mut b = everywhere_core::IndexBuilder::new();
+        let perm = everywhere_core::Perm::OPEN;
+        let none = everywhere_core::Stamps::default;
+        let dir = everywhere_core::FLAG_DIR;
+        let root = b.push_full(b"/made", everywhere_core::NO_PARENT, 0, 1, dir, perm, none()).unwrap();
+        let folder = b.push_full(b"a folder", root, 0, 1, dir, perm, none()).unwrap();
+        b.push_full(b"a1", folder, 10, 1, 0, perm, none()).unwrap();
+        b.push_full(b"a2", root, 20, 1, 0, perm, none()).unwrap();
+        let state = folder_index(Some(PathBuf::from("/made")), None);
+        *state.current.write().unwrap() =
+            Arc::new(Snapshot { version: 1, scan: 1, ..Snapshot::of(b.build()) });
+        let upsert = |path: &str, size: u64| Change::Upsert {
+            path: path.into(),
+            size,
+            mtime: 1,
+            flags: 0,
+            perm,
+            stamps: none(),
+        };
+        for sort in [SortKey::Name, SortKey::Size, SortKey::Path] {
+            let mut session = Session::default();
+            let search = Request::Search {
+                query: "a".into(),
+                flags: FRESH,
+                sort: sort.code(),
+                utc_offset: 0,
+                offset: 0,
+                limit: 50,
+                match_options: 0,
+            };
+            assert!(matches!(session.answer(&state, search.clone()), Response::Results { .. }));
+            assert_eq!(Arc::strong_count(&state.current.read().unwrap()), 1);
+            *state.rest_until.lock().unwrap() = None;
+            let size = 100 + u64::from(sort.code());
+            state.apply_live(vec![
+                upsert("/made/a folder/a1", size),
+                upsert(&format!("/made/a folder/a new {size}"), 1),
+                Change::Remove { path: b"/made/a2".to_vec() },
+            ]);
+            assert_eq!(state.current.read().unwrap().copies, 0);
+            let Response::Update { rows, .. } = session.answer(&state, Request::Update) else {
+                panic!("no update")
+            };
+            let snapshot = Arc::clone(&state.current.read().unwrap());
+            let index = snapshot.index.as_ref().unwrap();
+            assert_eq!(*snapshot.totals, index.folder_totals());
+            // The file with another size, its folder and those above it, and the new one.
+            let sent = |name: &str| rows.iter().any(|row| row.path.ends_with(name.as_bytes()));
+            assert!(sent("/a1") && sent("/a folder") && sent(&format!("a new {size}")), "{rows:?}");
+            let followed = session.results.as_ref().unwrap().1.clone();
+            let mut other = Session::default();
+            other.answer(&state, search);
+            assert_eq!(followed, other.results.as_ref().unwrap().1);
+            drop(snapshot);
+            // A folder that goes takes what is in it along.
+            *state.rest_until.lock().unwrap() = None;
+            state.apply_live(vec![Change::Remove { path: b"/made/a folder".to_vec() }]);
+            assert!(matches!(session.answer(&state, Request::Update), Response::Update { total: 1, .. }));
+            let snapshot = Arc::clone(&state.current.read().unwrap());
+            assert_eq!(*snapshot.totals, snapshot.index.as_ref().unwrap().folder_totals());
+            drop(snapshot);
+            *state.rest_until.lock().unwrap() = None;
+            let folder = Change::Upsert {
+                path: b"/made/a folder".to_vec(),
+                size: 0,
+                mtime: 1,
+                flags: dir,
+                perm,
+                stamps: none(),
+            };
+            state.apply_live(vec![folder, upsert("/made/a folder/a1", 10), upsert("/made/a2", 20)]);
+        }
+    }
+
+    /// Lists that follow random changes are what a new search finds, in every order, and the rows a window is not told of
+    /// are the ones it has.
+    #[test]
+    fn followed_lists_agree_with_a_new_search_after_random_changes() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut random = move |below: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % below
+        };
+        let (perm, dir) = (everywhere_core::Perm::OPEN, everywhere_core::FLAG_DIR);
+        let mut b = everywhere_core::IndexBuilder::new();
+        b.push_full(b"/top", everywhere_core::NO_PARENT, 0, 1, dir, perm, Default::default()).unwrap();
+        let state = folder_index(Some(PathBuf::from("/top")), None);
+        *state.current.write().unwrap() =
+            Arc::new(Snapshot { version: 1, scan: 1, ..Snapshot::of(b.build()) });
+        state.set_recent_changes(false);
+        let sorts = [SortKey::Name, SortKey::Size, SortKey::Path, SortKey::Modified, SortKey::Extension];
+        *state.fast_sorts.write().unwrap() = vec![SortKey::Size, SortKey::Modified];
+        let search = |sort: SortKey, descending: bool, limit: u32| Request::Search {
+            query: "top".into(),
+            flags: FRESH | MATCH_PATH | if descending { DESCENDING } else { 0 },
+            sort: sort.code(),
+            utc_offset: 0,
+            offset: 0,
+            limit,
+            match_options: 0,
+        };
+        type Shown = Vec<(Vec<u8>, u64, i64)>;
+        let shown =
+            |rows: &[Row]| -> Shown { rows.iter().map(|r| (r.path.clone(), r.size, r.mtime)).collect() };
+        let find = |session: &mut Session, sort, descending| {
+            let Response::Results { rows, .. } = session.answer(&state, search(sort, descending, 1000))
+            else {
+                panic!("no results")
+            };
+            shown(&rows)
+        };
+        let mut lists: Vec<_> = sorts
+            .iter()
+            .flat_map(|&sort| [(sort, false), (sort, true)])
+            .map(|(sort, descending)| {
+                let mut session = Session::default();
+                let rows = find(&mut session, sort, descending);
+                (sort, descending, session, rows)
+            })
+            .collect();
+        for round in 0..150 {
+            let changes = (0..=random(6))
+                .map(|_| {
+                    let folder = format!("/top/d{}", random(5));
+                    let file = format!("{folder}/f{}.e{}", random(12), random(3));
+                    let of = |path: String, flags: u8, size: u64, mtime: i64| Change::Upsert {
+                        path: path.into(),
+                        size,
+                        mtime,
+                        flags,
+                        perm,
+                        stamps: Default::default(),
+                    };
+                    match random(10) {
+                        0 => Change::Remove { path: folder.into() },
+                        1 | 2 => Change::Remove { path: file.into() },
+                        3 | 4 => of(folder, dir, 0, random(9) as i64),
+                        _ => of(file, 0, random(50), random(9) as i64),
+                    }
+                })
+                .collect();
+            *state.rest_until.lock().unwrap() = None;
+            state.apply_live(changes);
+            let snapshot = Arc::clone(&state.current.read().unwrap());
+            assert_eq!(*snapshot.totals, snapshot.index.as_ref().unwrap().folder_totals());
+            drop(snapshot);
+            for (n, (sort, descending, session, had)) in lists.iter_mut().enumerate() {
+                // Some fall behind by several changes.
+                if random(3) == 0 {
+                    continue;
+                }
+                let Response::Update { total, removed, inserted, updated, rows, .. } =
+                    session.answer(&state, Request::Update)
+                else {
+                    panic!("round {round}: no update")
+                };
+                // As the window does it: out with the removed, in with the inserted, then the rows sent in order.
+                let places = |ranges: &[(u32, u32)]| -> Vec<usize> {
+                    ranges.iter().flat_map(|&(first, last)| first as usize..=last as usize).collect()
+                };
+                for at in places(&removed).into_iter().rev() {
+                    had.remove(at);
+                }
+                let mut at: Vec<(usize, bool)> = places(&inserted).into_iter().map(|p| (p, true)).collect();
+                at.extend(places(&updated).into_iter().map(|p| (p, false)));
+                at.sort_unstable();
+                for ((at, new), row) in at.into_iter().zip(shown(&rows)) {
+                    if new {
+                        had.insert(at, row);
+                    } else {
+                        had[at] = row;
+                    }
+                }
+                assert_eq!(had.len() as u64, total);
+                let fresh = find(&mut Session::default(), *sort, *descending);
+                assert_eq!(*had, fresh, "round {round}, list {n}: {sort:?} {descending}");
+            }
+        }
+        assert_eq!(state.current.read().unwrap().copies, 0);
+    }
+
+    /// What the property reader read is kept though the index changed meanwhile, and once every file was looked at only
+    /// what changed is.
+    #[test]
+    fn properties_are_read_once_while_files_change() {
+        let root = std::env::temp_dir().join(format!("everywhere-props-once-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.wav"), wav(8000, 1)).unwrap();
+        let state = folder_index(Some(root.clone()), None);
+        state.rescan();
+        wait_for_scan(&state);
+        while state.read_properties() {}
+        let looked = || state.props_looked.lock().unwrap().unwrap();
+        let first = looked();
+        let generation = || state.props_generation.load(Ordering::Acquire);
+        let made = generation();
+        assert!(!state.read_properties() && generation() == made && looked() == first);
+        std::fs::write(root.join("b.wav"), wav(16000, 1)).unwrap();
+        state.apply_live(vec![Change::Upsert {
+            path: root.join("b.wav").to_string_lossy().replace('\\', "/").into_bytes(),
+            size: 44,
+            mtime: 1,
+            flags: 0,
+            perm: everywhere_core::Perm::OPEN,
+            stamps: Default::default(),
+        }]);
+        assert!(!state.read_properties());
+        assert!(generation() > made && looked().1 > first.1);
+        assert_eq!(search_paths(&state, "audio-sample-rate:16000").len(), 1);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

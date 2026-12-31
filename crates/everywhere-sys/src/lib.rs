@@ -138,8 +138,8 @@ pub use windows_index::{
 mod windows_file;
 #[cfg(windows)]
 pub use windows_file::{
-    FileInfo, account_name, file_info, file_owner_sid, hard_link_paths, running_program_paths,
-    shell_type_name, stream_names,
+    FileInfo, account_name, file_info, file_owner_sid, hard_link_paths, read_when_idle,
+    running_program_paths, shell_type_name, stream_names,
 };
 #[cfg(windows)]
 mod windows_close;

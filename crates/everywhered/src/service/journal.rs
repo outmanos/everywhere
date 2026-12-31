@@ -1,57 +1,8 @@
-//! The Index Journal, and which entries each batch of changes touched.
+//! The Index Journal.
 
 use super::*;
 
 /// Persistent index journal, bounded by both serialized bytes and entry count.
-/// What live changes did to the entries, by the `batches` count after each batch, so that `Request::Update` can tell
-/// which rows of a held list to send again. Bounded: an update reaching past what is kept is refused.
-#[derive(Default)]
-pub(super) struct ChangeLog {
-    pub(super) batches: std::collections::VecDeque<(u64, Changed)>,
-    pub(super) ids: usize,
-    /// Batches up to this one are no longer kept.
-    pub(super) floor: u64,
-}
-
-/// The entries some batches changed; those they added are known by their numbers.
-#[derive(Default, Clone)]
-pub(super) struct Changed {
-    pub(super) modified: Vec<u32>,
-    pub(super) removed: Vec<u32>,
-}
-
-impl ChangeLog {
-    pub(super) const MAX_BATCHES: usize = 4096;
-    pub(super) const MAX_IDS: usize = 1 << 20;
-
-    pub(super) fn add(&mut self, batch: u64, changed: Changed) {
-        self.ids += changed.modified.len() + changed.removed.len();
-        self.batches.push_back((batch, changed));
-        while self.batches.len() > Self::MAX_BATCHES || self.ids > Self::MAX_IDS {
-            let Some((gone, changed)) = self.batches.pop_front() else { break };
-            self.ids -= changed.modified.len() + changed.removed.len();
-            self.floor = gone;
-        }
-    }
-
-    /// What changed after batch `since`, or `None` when that is no longer known.
-    pub(super) fn since(&self, since: u64) -> Option<Changed> {
-        if since < self.floor {
-            return None;
-        }
-        let mut all = Changed::default();
-        for (_, changed) in self.batches.iter().rev().take_while(|(batch, _)| *batch > since) {
-            all.modified.extend_from_slice(&changed.modified);
-            all.removed.extend_from_slice(&changed.removed);
-        }
-        for ids in [&mut all.modified, &mut all.removed] {
-            ids.sort_unstable();
-            ids.dedup();
-        }
-        Some(all)
-    }
-}
-
 pub(super) struct Journal {
     pub(super) next: u64,
     pub(super) entries: std::collections::VecDeque<JournalEntry>,

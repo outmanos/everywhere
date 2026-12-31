@@ -1604,6 +1604,11 @@ pub(crate) struct PropSources {
 }
 
 impl PropSources {
+    /// Whether a user values list names entries by their paths, which any new entry may have.
+    pub(crate) fn names_entries(&self) -> bool {
+        !self.user_values.is_empty()
+    }
+
     /// Reads the user values lists the settings name; one that cannot be read gives nothing.
     pub(crate) fn load(settings: &PropSettings) -> Self {
         use everywhere_core::props::sources::StreamText;
@@ -1743,6 +1748,18 @@ pub(crate) struct MetadataFiles {
 }
 
 impl MetadataFiles {
+    /// Whether what `refresh` found last still holds after `changed` changed, and what was added since: no metadata file is
+    /// among them, by its name.
+    pub(crate) fn untouched(&self, index: &Index, changed: &[u32], sources: &PropSources) -> bool {
+        let name = everywhere_core::props::metadata::FILE_NAME.as_bytes();
+        let one = |id: u32| {
+            let entry = index.name(id);
+            entry.eq_ignore_ascii_case(name)
+                || sources.desktop_ini && entry.eq_ignore_ascii_case(b"desktop.ini")
+        };
+        self.version.is_some() && !sources.names_entries() && !changed.iter().any(|&id| one(id))
+    }
+
     /// Finds the metadata files of `index` (snapshot `version`) again when it is another snapshot. Returns the folders
     /// whose metadata file is new, changed or gone since the last look: what is in them is to be read again.
     pub(crate) fn refresh(

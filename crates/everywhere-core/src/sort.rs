@@ -1474,6 +1474,11 @@ impl NameOrder {
         out
     }
 
+    /// How many entries of the index it has a place for.
+    pub fn entries(&self) -> usize {
+        self.rank.len()
+    }
+
     /// Whether this was made for an index of `entries` entries.
     pub fn fits(&self, entries: usize) -> bool {
         self.rank.len() == entries

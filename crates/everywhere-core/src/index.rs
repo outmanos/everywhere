@@ -471,7 +471,12 @@ impl Index {
     /// Makes `totals`, which `folder_totals_for` gave for an earlier state of this index, what it gives now, when
     /// `changed` has every entry modified or removed since (added ones are found by their number) and no folder was
     /// removed. Returns the folders above those entries.
-    pub fn follow_totals(&self, totals: &mut Vec<u64>, seen: &Visibility, changed: &[u32]) -> Vec<u32> {
+    pub fn follow_totals(
+        &self,
+        totals: &mut Vec<u64>,
+        seen: Option<&Visibility>,
+        changed: &[u32],
+    ) -> Vec<u32> {
         let had = totals.len();
         totals.resize(self.len(), 0);
         let mut above = std::collections::BTreeSet::new();
@@ -482,7 +487,7 @@ impl Index {
             if self.flags[i] & FLAG_DIR != 0 {
                 continue;
             }
-            let counts = self.flags[i] & FLAG_DELETED == 0 && self.is_visible(seen, id);
+            let counts = self.flags[i] & FLAG_DELETED == 0 && seen.is_none_or(|v| self.is_visible(v, id));
             let now = if counts { self.size.get(i).copied().unwrap_or(0) } else { 0 };
             let before = std::mem::replace(&mut totals[i], now);
             if before == now {

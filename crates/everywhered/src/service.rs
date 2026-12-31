@@ -71,6 +71,7 @@ mod settings;
 mod tests;
 mod update;
 
+use crate::changelog::{ChangeLog, Changed};
 use journal::*;
 use properties::*;
 use reader::*;

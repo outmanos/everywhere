@@ -472,6 +472,31 @@ pub fn stream_names(path: &Path) -> io::Result<Vec<String>> {
     result.map(|()| names)
 }
 
+/// Has Windows read `file` only while no other program wants the drive, for what is read in the background. Where that
+/// cannot be set the file is read as any other.
+pub fn read_when_idle(file: &std::fs::File) {
+    const FILE_IO_PRIORITY_HINT_INFO_CLASS: u32 = 12;
+    /// `FILE_IO_PRIORITY_HINT_INFO`, which Windows wants aligned so.
+    #[repr(C, align(8))]
+    struct Hint(u32);
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetFileInformationByHandle(file: RawHandle, class: u32, info: *const c_void, size: u32) -> i32;
+    }
+    // IoPriorityHintVeryLow
+    let hint = Hint(0);
+    // SAFETY: the handle is open for as long as `file` is borrowed, and the hint is read during the call only, with its
+    // own size.
+    unsafe {
+        SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FILE_IO_PRIORITY_HINT_INFO_CLASS,
+            (&raw const hint).cast(),
+            size_of::<Hint>() as u32,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
