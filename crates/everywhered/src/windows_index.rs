@@ -6,10 +6,12 @@ use std::io::{self, Read, Write};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use everywhere_core::{Index, IndexBuilder, NO_PARENT, WalkOptions, walk_current_thread};
+use everywhere_core::{
+    Change, Index, IndexBuilder, NO_PARENT, Perm, Stamps, WalkOptions, walk_current_thread,
+};
 use everywhere_sys::{
     LocalPipe, as_pipe_client, fixed_ntfs_roots, index_service_pid, index_service_stopping,
     open_index_broker, process_is_elevated, run_index_service, set_pipe_nonblocking,
@@ -123,8 +125,11 @@ pub(crate) fn combine(parts: Vec<Index>) -> io::Result<Index> {
 }
 
 /// A folder of Options > Indexes > Folders, read as the window's backend reads the chosen folder.
-pub(crate) fn scan_folder(root: &Path) -> io::Result<Index> {
-    scan_root(root, everywhere_core::walk)
+/// Without `subfolders`, only what is directly in it.
+pub(crate) fn scan_folder(root: &Path, subfolders: bool) -> io::Result<Index> {
+    std::fs::read_dir(root)?;
+    let options = WalkOptions { no_subfolders: !subfolders, ..WalkOptions::default() };
+    everywhere_core::walk(root, &options).map(|(index, _)| index)
 }
 
 fn open_broker(name: &str, pid: u32, timeout: Duration) -> io::Result<File> {
@@ -226,6 +231,10 @@ fn fetch_recent(pipe: &mut File, volume: &Path, max: usize) -> io::Result<Vec<cr
 /// journal id the client follows (eight), the record number to read from (eight) and the most records to read (four;
 /// none asks only for the journal's state).
 const JOURNAL_REQUEST: u32 = u32::MAX - 1;
+/// The same, answered by the service with what each change is (`JournalBatch::found`), looked up with its own rights as
+/// its snapshot is: a client cannot look into a folder it may not list. A service from before this closes the pipe.
+const JOURNAL_FOUND_REQUEST: u32 = u32::MAX - 2;
+pub(crate) const TOO_MANY_CHANGES: &str = "too many journal changes";
 const MAX_JOURNAL_RECORDS: u32 = 50_000;
 
 /// A batch of a journal as a client applies it: the journal's state, the paths changed (whether each may be a folder
@@ -234,25 +243,56 @@ const MAX_JOURNAL_RECORDS: u32 = 50_000;
 pub(crate) struct JournalBatch {
     pub(crate) journal: Option<everywhere_sys::UsnJournal>,
     pub(crate) changes: Vec<(bool, PathBuf)>,
+    /// Instead of `changes`, in the Service mode: what is at those paths now, as the service sees it.
+    pub(crate) found: Vec<Change>,
     pub(crate) renames: Vec<(PathBuf, PathBuf)>,
     pub(crate) after: i64,
     pub(crate) read_any: bool,
 }
 
 /// The Service mode's journal: the service reads `volume`'s journal from `from` (when `id` is still its id) and sends
-/// what changed in folders this user can list.
+/// what changed, on all of the volume, as its snapshot has all of it (the owner's choice, #461).
 pub(crate) fn service_journal(volume: &Path, id: u64, from: i64, max: u32) -> io::Result<JournalBatch> {
-    let mut pipe = open_broker(SERVICE_PIPE, index_service_pid()?, Duration::from_secs(2))?;
+    // A service that was not updated with this program knows only the older request: its process, asked again after a
+    // failure. Each request goes to that same process, so that one that ended meanwhile is not taken for an older one.
+    static OLDER: AtomicU32 = AtomicU32::new(0);
+    let service = index_service_pid()?;
+    let ask = |code| {
+        let mut pipe = open_broker(SERVICE_PIPE, service, Duration::from_secs(2))?;
+        fetch_journal(&mut pipe, code, volume, id, from, max)
+    };
+    if OLDER.load(Ordering::Relaxed) != service {
+        match ask(JOURNAL_FOUND_REQUEST) {
+            // ERROR_BROKEN_PIPE, ERROR_NO_DATA and ERROR_PIPE_NOT_CONNECTED: closed without an answer.
+            Err(error)
+                if error.kind() == io::ErrorKind::UnexpectedEof
+                    || matches!(error.raw_os_error(), Some(109 | 232 | 233)) => {}
+            answer => return answer,
+        }
+    }
+    let answer = ask(JOURNAL_REQUEST);
+    OLDER.store(if answer.is_ok() { service } else { 0 }, Ordering::Relaxed);
+    answer
+}
+
+fn fetch_journal(
+    pipe: &mut File,
+    code: u32,
+    volume: &Path,
+    id: u64,
+    from: i64,
+    max: u32,
+) -> io::Result<JournalBatch> {
     let letter = drive_letter(volume)?;
-    let mut request = JOURNAL_REQUEST.to_le_bytes().to_vec();
+    let mut request = code.to_le_bytes().to_vec();
     request.push(letter);
     request.extend_from_slice(&id.to_le_bytes());
     request.extend_from_slice(&from.to_le_bytes());
     request.extend_from_slice(&max.min(MAX_JOURNAL_RECORDS).to_le_bytes());
     pipe.write_all(&request)?;
-    let size = read_size(&mut pipe)?;
+    let size = read_size(pipe)?;
     if size == 0 {
-        let size = read_size(&mut pipe)?;
+        let size = read_size(pipe)?;
         if size > MAX_ERROR_BYTES as u64 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid indexer error length"));
         }
@@ -261,11 +301,11 @@ pub(crate) fn service_journal(volume: &Path, id: u64, from: i64, max: u32) -> io
         return Err(io::Error::other(String::from_utf8_lossy(&message).into_owned()));
     }
     if size > MAX_RECENT_BYTES {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "too many journal changes"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, TOO_MANY_CHANGES));
     }
     let mut body = vec![0; size as usize];
     pipe.read_exact(&mut body)?;
-    decode_journal(&body)
+    decode_journal(&body, code == JOURNAL_FOUND_REQUEST)
 }
 
 fn drive_letter(volume: &Path) -> io::Result<u8> {
@@ -286,8 +326,10 @@ fn put_path(out: &mut Vec<u8>, path: &Path) {
 
 /// A flag (one byte: whether the volume has a journal), its id, first and next record numbers (eight each), where the
 /// next read starts (eight), whether a record was read (one), then the changes (a count, then each one's flag and
-/// path) and the renames (a count, then each old and new path); a path is its length (four) and UTF-8.
-fn encode_journal(batch: &JournalBatch) -> Vec<u8> {
+/// path) and the renames (a count, then each old and new path); a path is its length (four) and UTF-8. With `found` then
+/// what was found: a count, and each as its path, whether it is there (one) and if so its size, its four dates (eight
+/// each), its attributes (four) and flags (one).
+fn encode_journal(batch: &JournalBatch, found: bool) -> Vec<u8> {
     let mut out = Vec::new();
     let journal = batch.journal.unwrap_or(everywhere_sys::UsnJournal {
         id: 0,
@@ -312,10 +354,29 @@ fn encode_journal(batch: &JournalBatch) -> Vec<u8> {
         put_path(&mut out, old);
         put_path(&mut out, new);
     }
+    if found {
+        out.extend_from_slice(&(batch.found.len() as u32).to_le_bytes());
+        for change in &batch.found {
+            let path = change.path();
+            out.extend_from_slice(&(path.len() as u32).to_le_bytes());
+            out.extend_from_slice(path);
+            let Change::Upsert { size, mtime, flags, stamps, .. } = change else {
+                out.push(0);
+                continue;
+            };
+            out.push(1);
+            out.extend_from_slice(&size.to_le_bytes());
+            for date in [*mtime, stamps.created, stamps.accessed, stamps.changed] {
+                out.extend_from_slice(&date.to_le_bytes());
+            }
+            out.extend_from_slice(&stamps.attrs.to_le_bytes());
+            out.push(*flags);
+        }
+    }
     out
 }
 
-fn decode_journal(mut body: &[u8]) -> io::Result<JournalBatch> {
+fn decode_journal(mut body: &[u8], with_found: bool) -> io::Result<JournalBatch> {
     let bad = || io::Error::new(io::ErrorKind::InvalidData, "invalid journal changes");
     fn take<'a>(body: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
         let (head, rest) = body.split_at_checked(n)?;
@@ -356,22 +417,50 @@ fn decode_journal(mut body: &[u8]) -> io::Result<JournalBatch> {
     for _ in 0..count {
         renames.push((path_of(&mut body)?, path_of(&mut body)?));
     }
+    let mut found = Vec::new();
+    let count = if with_found { u32_of(&mut body).ok_or_else(bad)? } else { 0 };
+    for _ in 0..count {
+        let length = u32_of(&mut body).ok_or_else(bad)? as usize;
+        let path = take(&mut body, length).ok_or_else(bad)?.to_vec();
+        if take(&mut body, 1).ok_or_else(bad)?[0] == 0 {
+            found.push(Change::Remove { path });
+            continue;
+        }
+        let mut number = || u64_of(&mut body).ok_or_else(bad);
+        let size = number()?;
+        let (mtime, created) = (number()? as i64, number()? as i64);
+        let (accessed, changed) = (number()? as i64, number()? as i64);
+        let attrs = u32_of(&mut body).ok_or_else(bad)?;
+        let flags = take(&mut body, 1).ok_or_else(bad)?[0];
+        let stamps = Stamps { created, accessed, changed, attrs, recent: 0 };
+        found.push(Change::Upsert { path, size, mtime, flags, perm: Perm::OPEN, stamps });
+    }
     if !body.is_empty() {
         return Err(bad());
     }
-    Ok(JournalBatch { journal, changes, renames, after, read_any })
+    Ok(JournalBatch { journal, changes, found, renames, after, read_any })
 }
 
-/// A journal batch for the client of `pipe`: read with this process's rights (the service's), then only the paths whose
-/// folder the client can list, checked as the client (decision 0002), and the renames whose both folders it can.
-fn reply_journal(pipe: &File, transport: &mut BrokerTransport<'_>, service: bool) -> io::Result<()> {
+/// A journal batch for the client of `pipe`, read with this process's rights. The service sends all of it, as its
+/// snapshot holds all (`found`: what is there now, which the client may not be able to look up); otherwise only the paths
+/// whose folder the client can list, checked as the client (decision 0002), and the renames whose both folders it can.
+fn reply_journal(
+    pipe: &File,
+    transport: &mut BrokerTransport<'_>,
+    service: bool,
+    found: bool,
+) -> io::Result<()> {
     let mut args = [0u8; 21];
     transport.read_exact(&mut args)?;
     let letter = args[0];
     let id = u64::from_le_bytes(args[1..9].try_into().unwrap());
     let from = i64::from_le_bytes(args[9..17].try_into().unwrap());
     let max = u32::from_le_bytes(args[17..21].try_into().unwrap()).min(MAX_JOURNAL_RECORDS) as usize;
-    let result = if letter.is_ascii_uppercase() {
+    let found = found && service;
+    let read = |max: usize| {
+        if !letter.is_ascii_uppercase() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected a volume such as C:"));
+        }
         let volume = PathBuf::from(format!("{}:", letter as char));
         everywhere_sys::usn_query(&volume).and_then(|journal| {
             let mut batch = JournalBatch { journal, after: from, ..Default::default() };
@@ -379,28 +468,40 @@ fn reply_journal(pipe: &File, transport: &mut BrokerTransport<'_>, service: bool
                 let (records, after) = everywhere_sys::usn_read(&volume, &journal, from, max)?;
                 let changes = crate::usn::changed_paths(&volume, &records);
                 let renames = crate::usn::renames(&volume, &records);
-                let listable = |path: &Path| crate::standalone::parent_is_listable(path);
-                as_pipe_client(pipe, || {
-                    batch.changes = changes.into_iter().filter(|(_, path)| listable(path)).collect();
-                    batch.renames =
-                        renames.into_iter().filter(|(old, new)| listable(old) && listable(new)).collect();
-                    Ok(())
-                })?;
+                if found {
+                    batch.found = crate::windows_watch::changes_of(&changes);
+                    batch.renames = renames;
+                } else {
+                    let listable = |path: &Path| crate::standalone::parent_is_listable(path);
+                    as_pipe_client(pipe, || {
+                        batch.changes = changes.into_iter().filter(|(_, path)| listable(path)).collect();
+                        batch.renames =
+                            renames.into_iter().filter(|(old, new)| listable(old) && listable(new)).collect();
+                        Ok(())
+                    })?;
+                }
                 batch.after = after;
                 batch.read_any = !records.is_empty();
             }
             Ok(batch)
         })
-    } else {
-        Err(io::Error::new(io::ErrorKind::InvalidInput, "expected a volume such as C:"))
+    };
+    // Folders moved in come with all that is in them: fewer records at a time when that is too much for one answer.
+    let mut max = max;
+    let result = loop {
+        let body = read(max).map(|batch| encode_journal(&batch, found));
+        if max < 2 || body.as_ref().is_ok_and(|body| body.len() as u64 <= MAX_RECENT_BYTES) || body.is_err() {
+            break body;
+        }
+        max /= 2;
     };
     transport.deadline = service.then(|| Instant::now() + Duration::from_secs(30));
-    let error = match result.map(|batch| encode_journal(&batch)) {
+    let error = match result {
         Ok(body) if (body.len() as u64) <= MAX_RECENT_BYTES => {
             transport.write_all(&(body.len() as u64).to_le_bytes())?;
             return transport.write_all(&body);
         }
-        Ok(_) => "too many journal changes".to_owned(),
+        Ok(_) => TOO_MANY_CHANGES.to_owned(),
         Err(error) => error.to_string(),
     };
     let bytes = error.as_bytes();
@@ -440,8 +541,8 @@ fn decode_recent(mut body: &[u8]) -> io::Result<Vec<crate::usn::RecentChange>> {
     Ok(out)
 }
 
-/// A journal's recent changes for the client of `pipe`: read with this process's rights (the service's), then only
-/// those whose folder the client can list, checked as the client (decision 0002: a user sees only what they could).
+/// A journal's recent changes for the client of `pipe`, read with this process's rights: all of them from the service,
+/// as its snapshot holds all, otherwise only those whose folder the client can list, checked as the client.
 fn reply_recent(pipe: &File, transport: &mut BrokerTransport<'_>, service: bool) -> io::Result<()> {
     let mut args = [0u8; 5];
     transport.read_exact(&mut args)?;
@@ -450,6 +551,9 @@ fn reply_recent(pipe: &File, transport: &mut BrokerTransport<'_>, service: bool)
     let result = if letter.is_ascii_uppercase() {
         let volume = PathBuf::from(format!("{}:", letter as char));
         crate::usn::recent_changes(&volume, max).and_then(|changes| {
+            if service {
+                return Ok(changes);
+            }
             as_pipe_client(pipe, || {
                 Ok(changes
                     .into_iter()
@@ -545,7 +649,11 @@ fn request(pipe: &File, service: bool) -> io::Result<()> {
         return reply_recent(pipe, &mut transport, service);
     }
     if u32::from_le_bytes(len) == JOURNAL_REQUEST {
-        return reply_journal(pipe, &mut transport, service);
+        return reply_journal(pipe, &mut transport, service, false);
+    }
+    // Only the service answers it: what the helper may show is what its caller could see.
+    if u32::from_le_bytes(len) == JOURNAL_FOUND_REQUEST && service {
+        return reply_journal(pipe, &mut transport, service, true);
     }
     let len = u32::from_le_bytes(len) as usize;
     if len > MAX_PATH_BYTES || !len.is_multiple_of(2) {
@@ -673,16 +781,31 @@ mod tests {
                 (true, PathBuf::from("C:/Users/ann/new folder")),
                 (false, PathBuf::from("C:/x/caf\u{e9}.txt")),
             ],
+            found: vec![
+                Change::Upsert {
+                    path: "C:/x/caf\u{e9}.txt".into(),
+                    size: 5,
+                    mtime: 133_000_000_000_000_000,
+                    flags: everywhere_core::FLAG_DIR,
+                    perm: Perm::OPEN,
+                    stamps: Stamps { created: 1, accessed: 2, changed: -3, attrs: 0x10, recent: 0 },
+                },
+                Change::Remove { path: b"C:/x/gone.txt".to_vec() },
+            ],
             renames: vec![(PathBuf::from("C:/a.txt"), PathBuf::from("C:/b/a.txt"))],
             after: 987_000_000,
             read_any: true,
         };
-        assert_eq!(decode_journal(&encode_journal(&batch)).unwrap(), batch);
+        assert_eq!(decode_journal(&encode_journal(&batch, true), true).unwrap(), batch);
+        let older = decode_journal(&encode_journal(&batch, false), false).unwrap();
+        assert!(older.found.is_empty() && older.changes == batch.changes);
         let none = JournalBatch { after: 7, ..Default::default() };
-        assert_eq!(decode_journal(&encode_journal(&none)).unwrap(), none);
-        let mut cut = encode_journal(&batch);
-        cut.pop();
-        assert!(decode_journal(&cut).is_err());
+        assert_eq!(decode_journal(&encode_journal(&none, true), true).unwrap(), none);
+        for found in [true, false] {
+            let mut cut = encode_journal(&batch, found);
+            cut.pop();
+            assert!(decode_journal(&cut, found).is_err());
+        }
     }
 
     #[test]
@@ -746,5 +869,83 @@ mod tests {
         if !had_journal {
             everywhere_sys::usn_delete(Path::new(&volume)).unwrap();
         }
+    }
+
+    /// On the test volume (tools/usn-test.ps1, as administrator): the service tells of a new, a renamed and a deleted
+    /// folder below a folder its client cannot list, with what is in them, and the helper of none of it (#461).
+    #[test]
+    #[ignore = "needs an administrator and a test volume: tools/usn-test.ps1"]
+    fn usn_changes_the_client_cannot_list_come_from_the_service_only() {
+        let Ok(volume) = std::env::var("EVERYWHERE_USN_TEST_VOLUME") else {
+            eprintln!("no EVERYWHERE_USN_TEST_VOLUME: skipped");
+            return;
+        };
+        let volume = PathBuf::from(volume);
+        let had_journal = everywhere_sys::usn_query(&volume).unwrap().is_some();
+        everywhere_sys::usn_create(&volume, 64 << 20, 16 << 20).unwrap();
+        let shut = PathBuf::from(format!("{}\\journal-shut-{}", volume.display(), std::process::id()));
+        for folder in ["old", "gone"] {
+            std::fs::create_dir_all(shut.join(folder)).unwrap();
+            std::fs::write(shut.join(folder).join("in.txt"), b"x").unwrap();
+        }
+        let start = everywhere_sys::usn_query(&volume).unwrap().unwrap();
+        std::fs::create_dir(shut.join("new")).unwrap();
+        std::fs::write(shut.join("new").join("in.txt"), b"xyz").unwrap();
+        std::fs::rename(shut.join("old"), shut.join("renamed")).unwrap();
+        std::fs::remove_dir_all(shut.join("gone")).unwrap();
+        let user =
+            format!("{}\\{}", std::env::var("USERDOMAIN").unwrap(), std::env::var("USERNAME").unwrap());
+        let icacls = |args: &[&str]| {
+            let status = std::process::Command::new("icacls").arg(&shut).args(args).output().unwrap().status;
+            assert!(status.success(), "icacls {args:?}");
+        };
+        // The service of this test is this user too, so it is asked before the folder is denied to them.
+        let ask = |code: u32, service: bool| {
+            let name = format!("everywhere-usn-found-{}-{code}-{service}", std::process::id());
+            let pipe = LocalPipe::broker(&name).unwrap();
+            let instance = pipe.listen(true).unwrap();
+            let server = std::thread::spawn(move || {
+                LocalPipe::connect(&instance).unwrap();
+                request(&instance, service)
+            });
+            let mut client = open_broker(&name, std::process::id(), Duration::from_secs(5)).unwrap();
+            let batch = fetch_journal(&mut client, code, &volume, start.id, start.next_usn, 10_000);
+            let _ = server.join().unwrap();
+            batch
+        };
+        let as_service = ask(JOURNAL_FOUND_REQUEST, true);
+        let refused = ask(JOURNAL_FOUND_REQUEST, false);
+        icacls(&["/deny", &format!("{user}:(RD)")]);
+        assert!(std::fs::read_dir(&shut).is_err(), "the folder cannot be listed");
+        let as_helper = ask(JOURNAL_REQUEST, false);
+        icacls(&["/remove:d", &user]);
+        std::fs::remove_dir_all(&shut).unwrap();
+        if !had_journal {
+            everywhere_sys::usn_delete(&volume).unwrap();
+        }
+        assert!(refused.is_err(), "the helper does not answer it");
+        let below =
+            |name: &str| format!("{}/{name}", shut.to_string_lossy().replace('\\', "/")).to_lowercase();
+        let found = as_service.unwrap().found;
+        let state = |name: &str| {
+            let is = |c: &&Change| String::from_utf8_lossy(c.path()).to_lowercase() == below(name);
+            found.iter().rfind(is).map(|c| matches!(c, Change::Upsert { .. }))
+        };
+        for (name, there) in [
+            ("new", true),
+            ("new/in.txt", true),
+            ("renamed", true),
+            ("renamed/in.txt", true),
+            ("old", false),
+            ("gone", false),
+        ] {
+            assert_eq!(state(name), Some(there), "{name}: {found:?}");
+        }
+        let direct = |path: &Path| {
+            path.parent().is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(&shut.to_string_lossy()))
+        };
+        let helper = as_helper.unwrap();
+        assert!(!helper.changes.iter().any(|(_, path)| direct(path)), "{:?}", helper.changes);
+        assert!(helper.renames.is_empty(), "{:?}", helper.renames);
     }
 }

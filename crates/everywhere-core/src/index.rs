@@ -1017,7 +1017,7 @@ impl Index {
 
     /// The entries without a folder that are not removed: where every path is looked up from. Those of file lists are
     /// not among them, so a path always means the file on this machine, and what changes there never lands in a list.
-    fn live_roots(&self) -> Vec<u32> {
+    pub fn live_roots(&self) -> Vec<u32> {
         let live = |&id: &u32| !self.is_deleted(id) && !self.is_listed(id);
         match &self.children {
             Some(children) => children.roots.iter().copied().filter(live).collect(),

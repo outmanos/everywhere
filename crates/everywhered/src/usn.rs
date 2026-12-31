@@ -110,9 +110,14 @@ pub(crate) struct Positions {
 }
 
 impl Positions {
+    const HEAD: &str = "positions 2\n";
+
     pub(crate) fn load(path: &Path) -> Option<Self> {
         let text = String::from_utf8(savefile::load(path, 1 << 20).ok()?).ok()?;
         let mut out = Positions::default();
+        // Without it the index was kept while changes in folders the user cannot list were left out (#461): not brought
+        // up to date, but read again once.
+        let text = text.strip_prefix(Self::HEAD)?;
         for line in text.lines() {
             let mut words = line.split_whitespace();
             match (words.next(), words.next(), words.next()) {
@@ -131,7 +136,7 @@ impl Positions {
     }
 
     pub(crate) fn save(&self, path: &Path) -> io::Result<()> {
-        let mut text = format!("config {:016x}\ndrives {:016x}\n", self.config, self.drives);
+        let mut text = format!("{}config {:016x}\ndrives {:016x}\n", Self::HEAD, self.config, self.drives);
         for (drive, p) in &self.volumes {
             text += &format!("{drive} {} {}\n", p.id, p.next);
         }

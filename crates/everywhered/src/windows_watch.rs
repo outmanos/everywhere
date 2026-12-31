@@ -172,10 +172,8 @@ fn follow(state: Arc<FolderIndex>, root: PathBuf, drive: String, from: Position)
         match state.journal_read(&drive, &journal, next, 50_000) {
             Ok(batch) => {
                 let mut changes = Vec::new();
-                let mut listed = HashMap::new();
-                for (made, path) in &batch.changes {
-                    changes.extend(changes_for(if *made { ADDED } else { MODIFIED }, path, &mut listed));
-                }
+                changes.extend(batch.found);
+                changes.extend(changes_of(&batch.changes));
                 let renames =
                     batch.renames.iter().map(|(old, new)| (index_path(old), index_path(new))).collect();
                 let changed = !changes.is_empty();
@@ -189,6 +187,11 @@ fn follow(state: Arc<FolderIndex>, root: PathBuf, drive: String, from: Position)
                     std::thread::sleep(Duration::from_millis(250));
                 }
             }
+            // A folder with more in it than an answer holds was moved: the drive is read again.
+            Err(error) if error.to_string() == crate::windows_index::TOO_MANY_CHANGES => {
+                state.rescan();
+                next = journal.next_usn;
+            }
             Err(error) => {
                 eprintln!("everywhere: the USN journal of {drive} could not be read: {error}");
                 std::thread::sleep(Duration::from_secs(2));
@@ -197,10 +200,23 @@ fn follow(state: Arc<FolderIndex>, root: PathBuf, drive: String, from: Position)
     }
 }
 
+/// What is now at the paths a journal says changed (`usn::changed_paths`), with this process's rights.
+pub(crate) fn changes_of(paths: &[(bool, PathBuf)]) -> Vec<Change> {
+    let mut listed = HashMap::new();
+    let look =
+        |(made, path): &(bool, PathBuf)| changes_for(if *made { ADDED } else { MODIFIED }, path, &mut listed);
+    paths.iter().flat_map(look).collect()
+}
+
 /// What a rescan of `root` finds different from `index`, as changes: entries made, changed (size, date or
 /// attributes) or gone. A folder not in the index is read whole. With `fast`, a folder whose date is the one the index
 /// has is not read again (its own entries are kept as they are), though the folders inside it are still looked at.
-pub(crate) fn rescan_changes(root: &Path, index: &everywhere_core::Index, fast: bool) -> Vec<Change> {
+pub(crate) fn rescan_changes(
+    root: &Path,
+    index: &everywhere_core::Index,
+    fast: bool,
+    subfolders: bool,
+) -> Vec<Change> {
     let mut key = index_path(root);
     if key.len() > 3 && key.ends_with(b"/") {
         key.pop();
@@ -228,11 +244,12 @@ pub(crate) fn rescan_changes(root: &Path, index: &everywhere_core::Index, fast: 
         let kids = children.remove(&folder).unwrap_or_default();
         let metadata = std::fs::symlink_metadata(&path);
         if fast && metadata.as_ref().is_ok_and(|m| m.last_write_time() as i64 == index.mtime(folder)) {
-            folders.extend(kids.into_iter().filter(|&k| followed(k)));
+            folders.extend(kids.into_iter().filter(|&k| subfolders && followed(k)));
             continue;
         }
         let Ok(entries) = std::fs::read_dir(&path) else {
-            if metadata.is_err() {
+            // Not one that is only denied to this user: the service has it in its snapshot.
+            if metadata.is_err_and(|error| matches!(error.raw_os_error(), Some(2 | 3))) {
                 changes.push(Change::Remove { path: slashed(index.path_bytes(folder)) });
             }
             continue;
@@ -258,11 +275,14 @@ pub(crate) fn rescan_changes(root: &Path, index: &everywhere_core::Index, fast: 
                     {
                         changes.push(upsert(&path, &m));
                     }
-                    if followed(id) {
+                    if subfolders && followed(id) {
                         folders.push(id);
                     }
                 }
-                None => changes.extend(changes_for(ADDED, &path, &mut listed)),
+                None => {
+                    let action = if subfolders { ADDED } else { MODIFIED };
+                    changes.extend(changes_for(action, &path, &mut listed));
+                }
             }
         }
         changes.extend(known.into_values().map(|id| Change::Remove { path: slashed(index.path_bytes(id)) }));

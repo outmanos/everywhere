@@ -29,6 +29,8 @@
 #include "resultcolors.h"
 #include "resultmodel.h"
 #include "resultsexport.h"
+#include "shellmenu.h"
+#include "../windowsstandalone.h"
 #include "toolsdialogs.h"
 
 #include <QAction>
@@ -61,6 +63,7 @@
 #include <QStatusBar>
 #include <QTableView>
 #include <QTemporaryDir>
+#include <QScopeGuard>
 #include <QThread>
 #include <QTimer>
 #include <QTreeWidget>
@@ -113,6 +116,22 @@ void section90(WindowTestContext &ctx) {
     };
     QTemporaryDir place(indexedTestFolder() + QStringLiteral("/ev-commands-XXXXXX"));
     const QString root = place.path(), dir = root + QStringLiteral("/list");
+    // The folder as the window writes it.
+    const QString shown = QDir::toNativeSeparators(dir);
+    const QChar slash = QDir::separator();
+#ifdef Q_OS_WIN
+    // Nothing is started, printed or shown by Windows itself: what would be is kept here, and a copy is made at once.
+    QList<QStringList> started;
+    Files::standIn = [&](const QStringList &what) {
+        started << what;
+        return what.first() != QStringLiteral("/bin/cp") || QFile::copy(what.value(1), what.value(2));
+    };
+    const bool menusOff = std::exchange(ShellMenu::off, true);
+    const auto real = qScopeGuard([&] {
+        Files::standIn = nullptr;
+        ShellMenu::off = menusOff;
+    });
+#endif
     QDir(root).mkpath(QStringLiteral("list/sub"));
     QDir(root).mkpath(QStringLiteral("bin"));
     const auto write = [](const QString &path, const QByteArray &bytes) {
@@ -136,7 +155,7 @@ void section90(WindowTestContext &ctx) {
         if (!until(done, 3000)) {
             QStringList rows;
             for (const QModelIndex &i : view->selectionModel()->selectedRows()) if (rows.size() < 12) rows << QString::number(i.row());
-            wrong << QStringLiteral("%1: %2 selected (%3), at %4").arg(id).arg(window.selectedCount()).arg(rows.join(QLatin1Char(' '))).arg(view->currentIndex().row());
+            wrong << QStringLiteral("%1: %2 selected (%3), at %4; query %5, clipboard %6, status %7").arg(id).arg(window.selectedCount()).arg(rows.join(QLatin1Char(' '))).arg(view->currentIndex().row()).arg(window.query(), QApplication::clipboard()->text().left(200).replace(QLatin1Char('\n'), QLatin1Char(' ')), window.statusText().left(200));
         }
     };
     const auto report = [&](const char *what) {
@@ -343,28 +362,29 @@ void section90(WindowTestContext &ctx) {
         fresh();
         run(R + QStringLiteral("Item Down Extend"));
         const QString a = dir + QLatin1Char('/') + name(10), b = dir + QLatin1Char('/') + name(11), c = dir + QLatin1Char('/') + name(20);
+        const QString A = shown + slash + name(10), B = shown + slash + name(11), C = shown + slash + name(20);
         const auto quoted = [](const QString &t) { return QLatin1Char('"') + t + QLatin1Char('"'); };
         const auto lines = [](const QString &x, const QString &y) { return x + QLatin1Char('\n') + y; };
         does(F + QStringLiteral("Copy Name"), [&] { return text() == lines(name(10), name(11)); });
-        does(F + QStringLiteral("Copy Path"), [&] { return text() == lines(dir, dir); });
-        does(F + QStringLiteral("Copy Path With Quotes"), [&] { return text() == lines(quoted(dir), quoted(dir)); });
-        does(F + QStringLiteral("Copy Full Path"), [&] { return text() == lines(a, b); });
-        does(F + QStringLiteral("Copy Full Path With Quotes"), [&] { return text() == lines(quoted(a), quoted(b)); });
+        does(F + QStringLiteral("Copy Path"), [&] { return text() == lines(shown, shown); });
+        does(F + QStringLiteral("Copy Path With Quotes"), [&] { return text() == lines(quoted(shown), quoted(shown)); });
+        does(F + QStringLiteral("Copy Full Path"), [&] { return text() == lines(A, B); });
+        does(F + QStringLiteral("Copy Full Path With Quotes"), [&] { return text() == lines(quoted(A), quoted(B)); });
         does(F + QStringLiteral("Copy Full Path With Forward Slashes"), [&] { return text() == lines(a, b); });
-        does(F + QStringLiteral("Copy as CSV"), [&] { return text().startsWith(quoted(name(10)) + QLatin1Char(',') + quoted(dir)) && text().count(QLatin1Char('\n')) == 1; });
-        does(F + QStringLiteral("Copy as TSV"), [&] { return text().startsWith(name(10) + QLatin1Char('\t') + dir) && text().count(QLatin1Char('\n')) == 1; });
+        does(F + QStringLiteral("Copy as CSV"), [&] { return text().startsWith(quoted(name(10)) + QLatin1Char(',') + quoted(shown)) && text().count(QLatin1Char('\n')) == 1; });
+        does(F + QStringLiteral("Copy as TSV"), [&] { return text().startsWith(name(10) + QLatin1Char('\t') + shown) && text().count(QLatin1Char('\n')) == 1; });
         window.selectOnly(10);
         does(F + QStringLiteral("Copy Column Value"), [&] { return text() == name(10); });
         hover(20, ResultModel::Path);
-        does(F + QStringLiteral("Copy Hot Column Value"), [&] { return text() == dir; });
+        does(F + QStringLiteral("Copy Hot Column Value"), [&] { return text() == shown; });
         const QString hot = R + QStringLiteral("Hot Item/");
         hover(20);
         does(hot + QStringLiteral("Copy Column Value"), [&] { return text() == name(20); });
         does(hot + QStringLiteral("Copy Name"), [&] { return text() == name(20); });
-        does(hot + QStringLiteral("Copy Path"), [&] { return text() == dir; });
-        does(hot + QStringLiteral("Copy Full Path"), [&] { return text() == c; });
-        does(hot + QStringLiteral("Copy Path With Quotes"), [&] { return text() == quoted(dir); });
-        does(hot + QStringLiteral("Copy Full Path With Quotes"), [&] { return text() == quoted(c); });
+        does(hot + QStringLiteral("Copy Path"), [&] { return text() == shown; });
+        does(hot + QStringLiteral("Copy Full Path"), [&] { return text() == C; });
+        does(hot + QStringLiteral("Copy Path With Quotes"), [&] { return text() == quoted(shown); });
+        does(hot + QStringLiteral("Copy Full Path With Quotes"), [&] { return text() == quoted(C); });
         does(hot + QStringLiteral("Select"), [&] { return selected() == QList<int>({10, 20}); });
         does(hot + QStringLiteral("Deselect"), [&] { return selected() == QList<int>{10}; });
         does(hot + QStringLiteral("Toggle Select"), [&] { return selected() == QList<int>({10, 20}); });
@@ -418,7 +438,29 @@ void section90(WindowTestContext &ctx) {
         does(F + QStringLiteral("Open Selection and Close Everywhere"), [&] { return opened.urls.size() == 1 && !window.isVisible(); });
         window.show();
         window.activateWindow();
-        pump();
+        fresh();  // (closing it can empty the search, and then the list has the user's own files)
+#ifdef Q_OS_WIN
+        const auto last = [&](const QStringList &what) { return started.size() == 1 && started.first() == what; };
+        window.selectOnly(10);
+        started.clear();
+        does(F + QStringLiteral("Print"), [&] { return last({QStringLiteral("print"), a}); });
+        started.clear();
+        const QString printer = Files::defaultPrinter();
+        does(F + QStringLiteral("Print To"), [&] { return last(printer.isEmpty() ? QStringList{QStringLiteral("print"), a} : QStringList{QStringLiteral("printto"), a, QLatin1Char('"') + printer + QLatin1Char('"')}); });
+        started.clear();
+        opened.urls.clear();
+        does(F + QStringLiteral("Edit"), [&] { return last({QStringLiteral("edit"), a}) && opened.urls.isEmpty(); });
+        {
+            // Windows itself, asked for what it has nothing for: it says so, without a window.
+            const auto stand = std::exchange(Files::standIn, nullptr);
+            const QString odd = root + QStringLiteral("/nothing.evnosuchkind");
+            write(odd, "x");
+            if (Files::verb(QStringLiteral("edit"), odd) || Files::verb(QStringLiteral("print"), odd)) wrong << QStringLiteral("a verb for a kind of file that has none");
+            Files::standIn = stand;
+        }
+        started.clear();
+        does(F + QStringLiteral("Run As"), [&] { return started.isEmpty() && window.statusText() == I18n::text("Select a program first"); });
+#else
         // Programs: each writes what it was given.
         const QByteArray path = qgetenv("PATH");
         for (const char *program : {"lp", "lpr", "gtk-launch"}) {
@@ -441,6 +483,7 @@ void section90(WindowTestContext &ctx) {
         if (QStandardPaths::findExecutable(QStringLiteral("gtk-launch")).startsWith(root)) does(F + QStringLiteral("Edit"), [&] { return given(QStringLiteral("gtk-launch.out")) == QStringLiteral("stand-in.desktop ") + a; });
         else wrong << F + QStringLiteral("Edit (the stand-in is not found, so it was not run)");
         qputenv("PATH", path);
+#endif
         Options o = quiet;
         for (const char *kind : {"Open", "Verb"})
             for (int i = 1; i <= 12; ++i)
@@ -519,7 +562,7 @@ void section90(WindowTestContext &ctx) {
         does(QStringLiteral("History/Restore Previous Session"), [&] { return window.query() == kept.query || window.tabCount() >= 2; });
         oneTab();
         // Searches made from a result.
-        const QString in = QLatin1Char('"') + dir + QStringLiteral("/\" "), directly = QStringLiteral("parent:\"%1\" ").arg(dir);
+        const QString in = QLatin1Char('"') + shown + slash + QStringLiteral("\" "), directly = QStringLiteral("parent:\"%1\" ").arg(shown);
         for (const bool explore : {false, true})
             for (const bool path : {false, true})
                 for (const int where : {0, 1, 2}) {
@@ -536,7 +579,7 @@ void section90(WindowTestContext &ctx) {
                     does(id, [&] {
                         const auto all = windows();
                         const MainWindow *w = where == 2 ? (all.size() == 2 ? all[all[0] == &window] : nullptr) : &window;
-                        return w && w->query() == (folder ? QLatin1Char('"') + dir + QStringLiteral("/sub/\" ") : explore ? directly : in) && window.tabCount() == (where == 1 ? 2 : 1) && (where != 2 || window.query() == files);
+                        return w && w->query() == (folder ? QLatin1Char('"') + shown + slash + QStringLiteral("sub") + slash + QStringLiteral("\" ") : explore ? directly : in) && window.tabCount() == (where == 1 ? 2 : 1) && (where != 2 || window.query() == files);
                     });
                     closeOthers();
                 }
@@ -624,6 +667,8 @@ void section90(WindowTestContext &ctx) {
         does(V + QStringLiteral("Show Filters"), [&] { return window.filtersDock()->isVisible(); });
         does(V + QStringLiteral("Show Bookmarks"), [&] { return window.bookmarksDock()->isVisible(); });
         does(V + QStringLiteral("Show Preview"), [&] { return window.options().showPreview; });
+        pump(50);
+        window.activateWindow();  // (a hidden window on Windows is not the active one any more after full screen)
         pump(50);
         does(QStringLiteral("Preview/Focus Preview"), [&] { const QWidget *w = QApplication::focusWidget(); return w && w != view && w != window.searchBox(); });
         // Round the parts of the window and back.
@@ -785,6 +830,16 @@ void section90(WindowTestContext &ctx) {
             window.selectOnly(10);
             hover(20);
             opened.urls.clear();
+#ifdef Q_OS_WIN
+            // The sheet of Windows, which is asked for and not shown here.
+            if (id.endsWith(QStringLiteral("/Properties"))) {
+                ShellMenu::asked.clear();
+                run(id);
+                const QString of = QDir::fromNativeSeparators(ShellMenu::asked.value(0));
+                if (ShellMenu::asked.size() != 1 || of != (id.contains(QStringLiteral("Parent")) ? dir : dir + QLatin1Char('/') + name(id.contains(QStringLiteral("Hot")) ? 20 : 10))) wrong << id + QStringLiteral(": of ") + of;
+                continue;
+            }
+#endif
             const QString title = dialogOf(id);
             if (title.isEmpty() || title == QStringLiteral("(no title)")) wrong << QStringLiteral("%1: \"%2\"%3").arg(id, title, opened.urls.isEmpty() ? QString() : QStringLiteral(", opened ") + opened.urls.first().toString());
             titles.insert(id, title);
@@ -827,7 +882,7 @@ void section90(WindowTestContext &ctx) {
         if (model->rowCount() != 100) wrong << QStringLiteral("Index/Stop Updating (the list changed)");
         does(V + QStringLiteral("Refresh"), [&] { return model->rowCount() == 101; });
         QFile::remove(extra);
-        does(QStringLiteral("Index/Update Indexes"), [&] { return window.updateMode() == 0; });
+        does(QStringLiteral("Index/Update Indexes"), [&] { return window.updateMode() == 0 && model->rowCount() == 100; });
         until([&] { return !model->isSearching() && !model->isUpdating(); });  // its end says how many items there are
         pump(50);
         does(QStringLiteral("Index/Pause Property Indexing"), [&] { return window.statusText().contains(QStringLiteral("there is no index of them")); });
@@ -887,7 +942,7 @@ void section90(WindowTestContext &ctx) {
         const QModelIndex sub = folders->index(dir + QStringLiteral("/sub"));
         until([&] { return folders->canFetchMore(sub.parent()) || folders->rowCount(sub.parent()) > 0; }, 1000);
         tree->setCurrentIndex(sub);
-        does(QStringLiteral("Folders/Up One Dir"), [&] { return folders->filePath(tree->currentIndex()) == dir && window.query().contains(dir); });
+        does(QStringLiteral("Folders/Up One Dir"), [&] { return folders->filePath(tree->currentIndex()) == dir && window.query().contains(shown); });
         const QString before = window.query();
         does(QStringLiteral("Folders/Toggle Subfolders"), [&] { return window.query() != before; });
         does(QStringLiteral("Folders/Toggle Subfolders"), [&] { return window.query() == before; });
@@ -948,13 +1003,28 @@ void section90(WindowTestContext &ctx) {
             if (auto *box = qobject_cast<QMessageBox *>(d); box && box->button(QMessageBox::Yes)) box->button(QMessageBox::Yes)->click();
             else d->reject();
         };
+        // What went to the trash comes out of it: on Windows it is the user's own.
+        const auto takeBack = [&](const QString &file) {
+            run(QStringLiteral("Edit/Undo"));
+            if (!until([&] { return QFileInfo::exists(file); })) wrong << QStringLiteral("Edit/Undo of ") + file;
+        };
         fresh();
-        const QString shortcut = dir + QLatin1Char('/') + name(10) + QStringLiteral(" - Shortcut");
+        const QString shortcut = dir + QLatin1Char('/') + name(10) + QStringLiteral(" - Shortcut") + (WindowsStandalone::enabled ? QStringLiteral(".lnk") : QString());
         does(F + QStringLiteral("Create Shortcut"), [&] { return QFile::symLinkTarget(shortcut) == dir + QLatin1Char('/') + name(10); });
         QFile::remove(shortcut);
+        // Nothing is deleted while the list, for whatever reason, has other files than those made here.
+        const auto mine = [&](const QString &id, int hot) {
+            const QString top = QDir::toNativeSeparators(root) + slash;
+            const auto within = [&](int row) { const ev::Row *r = model->waitForRow(row); return r && QDir::toNativeSeparators(QString::fromUtf8(r->path)).startsWith(top); };
+            const QList<int> rows = selected();
+            const bool ok = rows.size() == 1 && within(rows.first()) && within(hot);
+            if (!ok) wrong << id + QStringLiteral(" (not run: the list has other files)");
+            return ok;
+        };
         const auto gone = [&](const QString &id, int row, const QString &file) {
             window.selectOnly(row);
             hover(20);
+            if (!mine(id, 20)) return;
             if (dialogOf(id, yes).isEmpty() || !until([&] { return !QFileInfo::exists(file); })) wrong << id;
         };
         fresh();
@@ -966,7 +1036,7 @@ void section90(WindowTestContext &ctx) {
         fresh();
         gone(R + QStringLiteral("Hot Item/Delete"), 10, dir + QLatin1Char('/') + name(20));
         if (!QFile::exists(tenth)) wrong << QStringLiteral("Hot Item/Delete took the selected file");
-        write(dir + QLatin1Char('/') + name(20), QByteArray(21, 'x'));
+        takeBack(dir + QLatin1Char('/') + name(20));
         for (const QString &id : {F + QStringLiteral("Delete Permanently"), F + QStringLiteral("Delete (Permanently)")}) {
             fresh();
             gone(id, 10, tenth);
@@ -980,12 +1050,28 @@ void section90(WindowTestContext &ctx) {
             if (!show(QStringLiteral("file:parent:\"%1\"").arg(victim), 1)) wrong << id + QStringLiteral(" (its file is not in the index)");
             window.selectOnly(0);
             hover(0);
+            if (!mine(id, 0)) continue;
             if (dialogOf(id, yes).isEmpty() || !until([&] { return !QFileInfo::exists(victim); }) || !QFileInfo::exists(dir)) wrong << id;
+            takeBack(victim);
         }
         if (data.isEmpty()) qunsetenv("XDG_DATA_HOME");
         else qputenv("XDG_DATA_HOME", data);
         report("the commands that delete, undo and make a shortcut change the file or folder they are for, and no other");
     }
+#ifdef Q_OS_WIN
+    // The entries of a window with a service of its own only ask the program, which is not there in the test.
+    {
+        int folder = 0, drives = 0, service = 0;
+        QObject asked;
+        QObject::connect(&window, &MainWindow::indexFolderRequested, &asked, [&] { ++folder; });
+        QObject::connect(&window, &MainWindow::indexFixedDrivesRequested, &asked, [&] { ++drives; });
+        QObject::connect(&window, &MainWindow::serviceInstallRequested, &asked, [&] { ++service; });
+        does(QStringLiteral("Index/Choose Indexed Folder..."), [&] { return folder == 1 && drives == 0; });
+        does(QStringLiteral("Index/Index Fixed NTFS Drives"), [&] { return drives == 1 && service == 0; });
+        does(QStringLiteral("Index/Install or Update Windows Service..."), [&] { return service == 1 && folder == 1; });
+        report("the entries for the indexed folder, the drives and the service of Windows ask for what they say");
+    }
+#endif
     // What was run here goes out of the run history, and nothing else.
     {
         QList<RunHistoryDialog::Entry> list;

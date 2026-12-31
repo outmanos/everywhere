@@ -420,15 +420,15 @@ void section54(WindowTestContext &ctx) {
         settle([&] { window.runSearch(); });
         window.selectOnly(0);
         window.cutFilesToClipboard();
-#ifdef Q_OS_WIN
-        // Windows: the native clipboard with Explorer's move drop effect.
-        check(WindowsClipboard::isCutSelection(), "cut puts the files on the clipboard marked to be moved");
-#else
         const QMimeData *clip = QApplication::clipboard()->mimeData();
+#ifdef Q_OS_WIN
+        // On a screen it is the clipboard of Windows, with Explorer's move drop effect; without one it is the window's own.
+        if (QGuiApplication::platformName() == QLatin1String("windows")) check(WindowsClipboard::isCutSelection(), "cut puts the files on the clipboard marked to be moved");
+        else
+#endif
         check(clip && clip->hasUrls() && clip->data(QStringLiteral("application/x-kde-cutselection")) == "1" &&
                   clip->data(QStringLiteral("x-special/gnome-copied-files")).startsWith("cut\n"),
               "cut puts the files on the clipboard marked to be moved");
-#endif
         QApplication::clipboard()->clear();
         window.setQuery(QString());
     }
@@ -3493,6 +3493,7 @@ void section62(WindowTestContext &ctx) {
         check(count({QStringLiteral("-from-now")}) == 0 && count({QStringLiteral("-to-now")}) == n, "es -from-now and -to-now bound the changes at this moment");
         check(count({QStringLiteral("-changed-today")}) == n && count({QStringLiteral("-changed-yesterday")}) == 0, "es -changed-today and -changed-yesterday");
         check(count({QStringLiteral("-j")}) == n, "es -j is -journal");
+        if (const QStringList now = journal({}); now != both) std::printf("  es -journal had: %s\n  and now: %s\n", qPrintable(both.join(QStringLiteral(" | "))), qPrintable(now.join(QStringLiteral(" | "))));
     }
     // Columns, by their headers and values in CSV: one row, the file in the subfolder.
     auto csvRow = [&](const QStringList &columns, QStringList *head) {

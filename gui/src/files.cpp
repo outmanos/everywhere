@@ -16,7 +16,11 @@
 #include <chrono>
 #include <filesystem>
 
-#ifndef Q_OS_WIN
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include <shellapi.h>
+#include <winspool.h>
+#else
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -76,7 +80,29 @@ QStringList Originals::remove(const Transfer &) { return {}; }
 bool remove(const QString &path) { return isFolder(path) ? QDir(path).removeRecursively() : QFile::remove(path); }
 bool trash(const QString &path, QString *where) { return QFile::moveToTrash(path, where); }
 bool link(const QString &target, const QString &name) { return QFile::link(target, name); }
-bool start(const QString &program, const QStringList &arguments, const QString &folder) { return QProcess::startDetached(program, arguments, folder); }
+bool start(const QString &program, const QStringList &arguments, const QString &folder) {
+    if (standIn) return standIn(QStringList{program} + arguments);
+    return QProcess::startDetached(program, arguments, folder);
+}
+bool verb(const QString &verb, const QString &path, const QString &parameters) {
+    if (standIn) return standIn(parameters.isEmpty() ? QStringList{verb, path} : QStringList{verb, path, parameters});
+    const std::wstring what = verb.toStdWString(), file = QDir::toNativeSeparators(path).toStdWString(), given = parameters.toStdWString();
+    const std::wstring folder = QDir::toNativeSeparators(QFileInfo(path).absolutePath()).toStdWString();
+    SHELLEXECUTEINFOW info{};
+    info.cbSize = sizeof info;
+    info.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
+    info.lpVerb = what.c_str();
+    info.lpFile = file.c_str();
+    info.lpParameters = given.empty() ? nullptr : given.c_str();
+    info.lpDirectory = folder.c_str();
+    info.nShow = SW_SHOWNORMAL;
+    return ShellExecuteExW(&info) || GetLastError() == ERROR_CANCELLED;
+}
+QString defaultPrinter() {
+    wchar_t name[1024];
+    DWORD size = 1024;
+    return GetDefaultPrinterW(name, &size) ? QString::fromWCharArray(name) : QString();
+}
 Readable::Readable(const QString &path) : m_path(path) {}
 Readable::~Readable() = default;
 

@@ -663,6 +663,8 @@ int main(int argc, char **argv) {
         OptionsDialog dialog(look, socket);
         dialog.show();
         dialog.showPage(parser.value(optionsShotOption).section(QLatin1Char(':'), 1).toInt());
+        // The page takes its place in the scroll area with the events that wait.
+        for (int i = 0; i < 10; ++i) QCoreApplication::processEvents();
         const QString file = parser.value(optionsShotOption).section(QLatin1Char(':'), 0, 0);
         if (qEnvironmentVariableIsSet("EVERYWHERE_DEBUG_SIZE"))
             std::printf("options dialog: size %dx%d, smallest %dx%d, preferred %dx%d | ", dialog.width(), dialog.height(), dialog.minimumSizeHint().width(), dialog.minimumSizeHint().height(), dialog.sizeHint().width(), dialog.sizeHint().height());

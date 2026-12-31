@@ -143,6 +143,12 @@ pub(crate) struct FolderIndex {
     /// Options > Indexes > Folders and File Lists: what each scan adds to the drives or the chosen folder (Windows).
     #[cfg_attr(not(windows), allow(dead_code))]
     extra_folders: RwLock<Vec<local::FolderSetting>>,
+    /// The folders and volumes that are read again just now (`rescan_folder`).
+    #[cfg(windows)]
+    rescans: Mutex<std::collections::HashSet<PathBuf>>,
+    /// When each place with a day and an hour was last read again, by the local clock (`rescan_due`).
+    #[cfg(windows)]
+    schedule_times: Mutex<Option<std::collections::BTreeMap<String, i64>>>,
     #[cfg_attr(not(windows), allow(dead_code))]
     file_lists: RwLock<Vec<PathBuf>>,
     /// Options > Indexes > Properties: which files the background reader reads, and its rules as exclusions.
@@ -262,6 +268,10 @@ impl FolderIndex {
             fast_sorts: RwLock::new(Vec::new()),
             orders: Mutex::new(Default::default()),
             extra_folders: RwLock::new(Vec::new()),
+            #[cfg(windows)]
+            rescans: Mutex::new(Default::default()),
+            #[cfg(windows)]
+            schedule_times: Mutex::new(None),
             file_lists: RwLock::new(Vec::new()),
             volumes: RwLock::new(local::StoreConfig::default()),
             #[cfg(windows)]
@@ -426,44 +436,41 @@ impl FolderIndex {
         unlisted_drives(&fixed, store)
     }
 
+    /// Whether the settings of its volume keep a path, and with what is in it.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn volume_keeps(&self, path: &str, left_out: &[String]) -> Keep {
+        if left_out.iter().any(|drive| path == drive || path.starts_with(&format!("{drive}/"))) {
+            return Keep::Nothing;
+        }
+        let Some(setting) = self.volume_of(path) else { return Keep::All };
+        if !setting.include {
+            return Keep::Nothing;
+        }
+        if setting.only.is_empty() {
+            return Keep::All;
+        }
+        let only: Vec<String> = setting.only.iter().map(|f| normalized(&f.to_string_lossy())).collect();
+        if only.iter().any(|o| path == o || path.starts_with(&format!("{o}/"))) {
+            Keep::All
+        } else if only.iter().any(|o| o.starts_with(&format!("{path}/"))) {
+            Keep::Some
+        } else {
+            Keep::Nothing
+        }
+    }
+
     #[cfg_attr(not(windows), allow(dead_code))]
     fn volume_filtered_with(&self, index: Index, store: &local::StoreConfig, left_out: &[String]) -> Index {
         if left_out.is_empty() && store.volumes.iter().all(|v| v.include && v.only.is_empty()) {
             return index;
         }
-        #[derive(Clone, Copy, PartialEq)]
-        enum Keep {
-            All,
-            Nothing,
-            Some,
-        }
-        let judge = |path: &str| -> Keep {
-            if left_out.iter().any(|drive| path == drive || path.starts_with(&format!("{drive}/"))) {
-                return Keep::Nothing;
-            }
-            let Some(setting) = self.volume_of(path) else { return Keep::All };
-            if !setting.include {
-                return Keep::Nothing;
-            }
-            if setting.only.is_empty() {
-                return Keep::All;
-            }
-            let only: Vec<String> = setting.only.iter().map(|f| normalized(&f.to_string_lossy())).collect();
-            if only.iter().any(|o| path == o || path.starts_with(&format!("{o}/"))) {
-                Keep::All
-            } else if only.iter().any(|o| o.starts_with(&format!("{path}/"))) {
-                Keep::Some
-            } else {
-                Keep::Nothing
-            }
-        };
         // Parents come before what is in them, so each entry is judged from its parent's verdict.
         let mut verdict = vec![Keep::All; index.len()];
         for id in 0..index.len() as u32 {
             verdict[id as usize] = match index.parent(id).map(|p| verdict[p as usize]) {
                 Some(Keep::All) => Keep::All,
                 Some(Keep::Nothing) => Keep::Nothing,
-                None | Some(Keep::Some) => judge(&normalized(&index.path_lossy(id))),
+                None | Some(Keep::Some) => self.volume_keeps(&normalized(&index.path_lossy(id)), left_out),
             };
         }
         index.without(&|id| verdict[id as usize] == Keep::Nothing)
@@ -490,14 +497,128 @@ impl FolderIndex {
         local::WatchSetting::default()
     }
 
+    /// The extra folder with this path.
+    #[cfg(windows)]
+    fn extra_folder(&self, path: &str) -> Option<local::FolderSetting> {
+        let folders = self.extra_folders.read().unwrap_or_else(|e| e.into_inner());
+        folders.iter().find(|f| normalized(&f.path.to_string_lossy()) == path).cloned()
+    }
+
+    /// False for a folder of the Folders page with Index subfolders off. A folder of a drive that is in the index is
+    /// indexed with the drive, whatever its own setting is.
+    #[cfg(windows)]
+    fn has_subfolders(&self, root: &Path, index: &Index) -> bool {
+        let text = normalized(&root.to_string_lossy());
+        self.extra_folder(&text).is_none_or(|f| f.subfolders)
+            || !index.live_roots().iter().any(|&id| normalized(&index.path_lossy(id)) == text)
+    }
+
+    /// Rescan Now on the FAT, Network Drives and Folders pages: reads that place again in the background. None when
+    /// the path is not such a place.
+    #[cfg(windows)]
+    fn rescan_now(self: &Arc<Self>, path: &Path) -> Option<Response> {
+        let text = normalized(&path.to_string_lossy());
+        let volume = text.len() == 2 && text.ends_with(':');
+        let folder = self.extra_folder(&text);
+        if !volume && folder.is_none() {
+            return None;
+        }
+        let there = {
+            let current = Arc::clone(&self.current.read().unwrap_or_else(|e| e.into_inner()));
+            current.index.as_ref().is_some_and(|index| {
+                let key = if volume {
+                    format!("{}/", text.to_uppercase())
+                } else {
+                    path.to_string_lossy().replace('\\', "/")
+                };
+                index.find_paths(&[key.as_bytes()]).pop().flatten().is_some()
+            })
+        };
+        if !there && volume {
+            return Some(Response::Error(format!("{} is not in the index", path.display())));
+        }
+        // A folder that was not there at the last scan has no place in the index yet: only a scan gives it one.
+        if !there {
+            return Some(self.rescan());
+        }
+        let fast = folder
+            .map(|f| f.watch)
+            .or_else(|| self.volume_of(&text).map(|v| v.watch))
+            .is_some_and(|watch| watch.fast_rescan);
+        let (state, root) = (
+            Arc::clone(self),
+            if volume { PathBuf::from(format!("{}\\", text.to_uppercase())) } else { path.to_path_buf() },
+        );
+        std::thread::spawn(move || state.rescan_folder(&root, fast));
+        Some(Response::Done)
+    }
+
+    /// The changes to what is in the index by the settings of its places: what a folder without Index subfolders holds
+    /// deeper down, and what a volume's Include only leaves out, does not come in with a change either.
+    #[cfg(windows)]
+    fn within_settings(&self, index: &Index, changes: Vec<Change>) -> Vec<Change> {
+        let store = self.volumes.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let extra: Vec<(String, bool)> = self
+            .extra_folders
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|f| (normalized(&f.path.to_string_lossy()), f.subfolders))
+            .collect();
+        let by_volume = store.volumes.iter().any(|v| !v.include || !v.only.is_empty());
+        if !by_volume && extra.iter().all(|(_, subfolders)| *subfolders) {
+            return changes;
+        }
+        let roots: Vec<String> =
+            index.live_roots().iter().map(|&id| normalized(&index.path_lossy(id))).collect();
+        let left_out = self.ntfs_left_out(&store);
+        let inside = |path: &[u8]| {
+            let path = normalized(&String::from_utf8_lossy(path));
+            let below = |root: &str| path.strip_prefix(root).and_then(|rest| rest.strip_prefix('/'));
+            let Some(root) =
+                roots.iter().filter(|r| path == **r || below(r).is_some()).max_by_key(|r| r.len())
+            else {
+                return true;
+            };
+            match extra.iter().find(|(folder, _)| folder == root) {
+                Some((_, true)) => true,
+                Some((_, false)) => !below(root).is_some_and(|rest| rest.contains('/')),
+                None => self.volume_keeps(&path, &left_out) != Keep::Nothing,
+            }
+        };
+        changes
+            .into_iter()
+            .map(|change| match change {
+                Change::Upsert { path, .. } if !inside(&path) => Change::Remove { path },
+                change => change,
+            })
+            .collect()
+    }
+
+    #[cfg(not(windows))]
+    fn within_settings(&self, _index: &Index, changes: Vec<Change>) -> Vec<Change> {
+        changes
+    }
+
     /// Reads one folder (or volume) of the index again and applies what differs, without a rescan of the rest: the
     /// Folders page's "Rescan every", the FAT and Network Drives pages' "Update". With `fast`, only the folders whose
     /// date changed are read (Fast rescan).
     #[cfg(windows)]
     pub(crate) fn rescan_folder(&self, root: &Path, fast: bool) {
+        // A drive that is not there now is not a drive that was emptied: whether its files stay is for the next scan
+        // (Automatically remove offline volumes).
+        if root.ancestors().last().is_some_and(|drive| std::fs::symlink_metadata(drive).is_err()) {
+            return;
+        }
+        // One at a time for each place: a second asked for meanwhile would find the same.
+        if !self.rescans.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_path_buf()) {
+            return;
+        }
         let current = Arc::clone(&self.current.read().unwrap_or_else(|e| e.into_inner()));
-        let Some(index) = current.index.as_ref() else { return };
-        let changes = crate::windows_watch::rescan_changes(root, index, fast);
+        let changes = current.index.as_ref().map_or_else(Vec::new, |index| {
+            crate::windows_watch::rescan_changes(root, index, fast, self.has_subfolders(root, index))
+        });
+        self.rescans.lock().unwrap_or_else(|e| e.into_inner()).remove(root);
         drop(current);
         if !changes.is_empty() {
             self.apply_live(changes);
@@ -594,13 +715,13 @@ impl FolderIndex {
             }
         }
         for volume in volumes {
-            match crate::windows_index::scan_folder(&volume) {
+            match crate::windows_index::scan_folder(&volume, true) {
                 Ok(part) => parts.push(self.volume_filtered(part)),
                 Err(error) => eprintln!("everywhere: cannot index {}: {error}", volume.display()),
             }
         }
         for folder in folders {
-            match crate::windows_index::scan_folder(&folder.path) {
+            match crate::windows_index::scan_folder(&folder.path, folder.subfolders) {
                 Ok(part) => parts.push(part),
                 Err(error) => eprintln!("everywhere: cannot index {}: {error}", folder.path.display()),
             }
@@ -1003,7 +1124,7 @@ impl FolderIndex {
     }
 
     /// What a volume's journal changed from `from` on (at most `max` records): the paths, the renames, and where the
-    /// next read starts. In the Service mode the service reads it and sends only what this user may see.
+    /// next read starts. In the Service mode the service reads it and sends what is at those paths.
     #[cfg(windows)]
     pub(crate) fn journal_read(
         &self,
@@ -1024,6 +1145,7 @@ impl FolderIndex {
         Ok(crate::windows_index::JournalBatch {
             journal: Some(*journal),
             changes: crate::usn::changed_paths(volume, &records),
+            found: Vec::new(),
             renames: crate::usn::renames(volume, &records),
             after,
             read_any: !records.is_empty(),
@@ -1201,6 +1323,42 @@ impl FolderIndex {
         self.apply_live(changes);
     }
 
+    /// Reads again the places whose day and hour came since they were last read so, and keeps when. One seen for the
+    /// first time waits for its next time.
+    #[cfg(windows)]
+    fn rescan_due(self: &Arc<Self>, places: &[(PathBuf, local::Schedule, bool)], now: i64) {
+        let mut last = self.schedule_times.lock().unwrap_or_else(|e| e.into_inner());
+        let file = self.cache.as_ref().filter(|_| self.save_db).map(|path| path.with_extension("rescans"));
+        let last = last.get_or_insert_with(|| {
+            let text = file.as_deref().and_then(read_own).unwrap_or_default();
+            text.lines()
+                .filter_map(|line| line.split_once(' '))
+                .filter_map(|(time, path)| Some((path.to_owned(), time.parse().ok()?)))
+                .collect()
+        });
+        let mut changed = false;
+        for (root, schedule, fast) in places {
+            let key = normalized(&root.to_string_lossy());
+            // A time still to come was written by a clock that was wrong.
+            let before = last.get(&key).copied().filter(|&time| time <= now + 24 * 60 * 60);
+            if before.is_some_and(|time| time >= schedule.last_due(now)) {
+                continue;
+            }
+            last.insert(key, now);
+            changed = true;
+            if before.is_some() {
+                let (state, root, fast) = (Arc::clone(self), root.clone(), *fast);
+                std::thread::spawn(move || state.rescan_folder(&root, fast));
+            }
+        }
+        if changed && let Some(file) = file {
+            let text: String = last.iter().map(|(path, time)| format!("{time} {path}\n")).collect();
+            if let Err(error) = savefile::save(&file, |out| out.write_all(text.as_bytes())) {
+                eprintln!("everywhere: could not keep when folders were read again: {error}");
+            }
+        }
+    }
+
     /// The renames waiting that this batch holds (its removal of the old path and its upsert of the new one).
     fn moves_in(&self, changes: &[Change]) -> Moves {
         let waiting = std::mem::take(&mut *self.renames.lock().unwrap_or_else(|error| error.into_inner()));
@@ -1289,7 +1447,9 @@ impl FolderIndex {
         if self.scanning.load(Ordering::Acquire) {
             // Journaled now, as the index stood before the scan.
             let snapshot = Arc::clone(&self.current.read().unwrap_or_else(|error| error.into_inner()));
+            let mut arrived = arrived;
             if let Some(index) = snapshot.index.as_ref() {
+                arrived = self.within_settings(index, arrived);
                 let mut early = self.journaled_early.lock().unwrap_or_else(|error| error.into_inner());
                 let known = index.find_paths(&arrived.iter().map(change_path).collect::<Vec<_>>());
                 let moves = self.moves_in(&arrived);
@@ -1351,6 +1511,7 @@ impl FolderIndex {
             pending.sort_by_key(|change| change_path(change).len());
             let changes = std::mem::take(&mut *pending);
             drop(pending);
+            let changes = self.within_settings(&index, changes);
             {
                 // A change to a path the index has is a modification, to one it lacks a creation. Recorded
                 // before the changes reach the index.
@@ -1593,6 +1754,14 @@ fn cache_fits(index: &Index, root: Option<&Path>) -> bool {
 /// enter but not list is not an entry (the walk never reaches such a name either).
 pub(crate) fn parent_is_listable(path: &Path) -> bool {
     path.parent().is_none_or(|parent| std::fs::read_dir(parent).is_ok())
+}
+
+/// What the settings of a volume keep: an entry with all that is in it, neither, or the entry to hold a chosen folder.
+#[derive(Clone, Copy, PartialEq)]
+enum Keep {
+    All,
+    Nothing,
+    Some,
 }
 
 /// A path as roots are compared: `/` for each separator, no trailing one, lower case (Windows paths ignore case).
@@ -2794,6 +2963,9 @@ impl Session {
             #[cfg(windows)]
             Request::RescanMount { mount_point } => {
                 let path = PathBuf::from(String::from_utf8_lossy(&mount_point).into_owned());
+                if let Some(answer) = state.rescan_now(&path) {
+                    return answer;
+                }
                 let gone = std::fs::symlink_metadata(&path).is_err_and(|error| {
                     matches!(error.raw_os_error(), Some(2 | 3)) // file or path not found
                 });
@@ -2969,6 +3141,15 @@ pub(crate) fn start_servers(state: &Arc<FolderIndex>, config: &str) -> Vec<Strin
     problems
 }
 
+/// Seconds since 1970 by the clock of this computer.
+#[cfg(windows)]
+fn local_now() -> i64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+    now + i64::from(everywhere_sys::local_utc_offset(now))
+}
+
 #[cfg(windows)]
 pub(crate) fn run(mode: &str, mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<()> {
     use everywhere_sys::LocalPipe;
@@ -3036,7 +3217,7 @@ pub(crate) fn run(mode: &str, mut args: impl Iterator<Item = std::ffi::OsString>
     state.set_volumes(&store);
     state.set_property_rules(store.props.clone());
     // What the USN journals of the volumes set so hold goes into the recent changes. A backend running as administrator
-    // reads the volume itself; in the Service mode the service reads it and sends only what this user may see; otherwise
+    // reads the volume itself; in the Service mode the service reads it; otherwise
     // it is said on the error output.
     let recent: Vec<PathBuf> = store
         .usn
@@ -3083,6 +3264,28 @@ pub(crate) fn run(mode: &str, mut args: impl Iterator<Item = std::ffi::OsString>
             loop {
                 std::thread::sleep(Duration::from_secs(u64::from(minutes) * 60));
                 state.rescan_folder(&root, fast);
+            }
+        });
+    }
+    // And those read again at a day and an hour. A time that passed while Everywhere did not run, or the computer slept,
+    // is made up for: when each was last read so is kept beside the database.
+    let at_times: Vec<(PathBuf, local::Schedule, bool)> = store
+        .folders
+        .iter()
+        .filter_map(|f| Some((f.path.clone(), f.schedule?, f.watch.fast_rescan)))
+        .chain(store.volumes.iter().filter(|v| v.include).filter_map(|v| {
+            Some((PathBuf::from(format!("{}\\", v.drive.to_uppercase())), v.schedule?, v.watch.fast_rescan))
+        }))
+        .collect();
+    if !at_times.is_empty() {
+        let state = Arc::clone(&state);
+        std::thread::spawn(move || {
+            loop {
+                // Not beside a scan of everything, which reads them too.
+                if !state.scanning.load(Ordering::Acquire) {
+                    state.rescan_due(&at_times, local_now());
+                }
+                std::thread::sleep(Duration::from_secs(20));
             }
         });
     }
@@ -4493,6 +4696,115 @@ mod tests {
             "{watched:?}"
         );
         assert!(!watched.contains(&main.join("inner")));
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// Options > Indexes > Folders: with Index subfolders off only what is directly in the folder is in the index, by the
+    /// scan, a change and a rescan alike; Rescan Now and a day and an hour read a folder again that is not followed.
+    #[test]
+    #[cfg(windows)]
+    fn a_folder_without_subfolders_and_its_rescans() {
+        let base = std::env::temp_dir().join(format!(
+            "everywhere-flat-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let (main, flat) = (base.join("main"), base.join("flat"));
+        std::fs::create_dir_all(&main).unwrap();
+        std::fs::create_dir_all(flat.join("inner")).unwrap();
+        std::fs::write(flat.join("top.txt"), b"t").unwrap();
+        std::fs::write(flat.join("inner").join("deep.txt"), b"d").unwrap();
+        let config = format!("folder = {} | no-monitor | no-subfolders | at sunday 03:00\n", flat.display());
+        let folders = local::StoreConfig::parse(&config).unwrap().folders;
+        let places = [(flat.clone(), folders[0].schedule.unwrap(), false)];
+        let state = folder_index(Some(main.clone()), None);
+        state.set_extra(folders, Vec::new());
+        state.rescan();
+        wait_for_scan(&state);
+        let has = |name: &str| search_paths(&state, name).len();
+        assert_eq!((has("top.txt"), has("inner"), has("deep.txt")), (1, 1, 0), "the scan");
+        // As the watch of a followed folder tells it.
+        let wire = |path: &Path| path.to_string_lossy().replace('\\', "/").into_bytes();
+        let upsert = |path: &Path| Change::Upsert {
+            path: wire(path),
+            size: 1,
+            mtime: 1,
+            flags: 0,
+            perm: everywhere_core::Perm { uid: 0, gid: 0, mode: 0 },
+            stamps: Default::default(),
+        };
+        state
+            .apply_live(vec![upsert(&flat.join("inner").join("deeper.txt")), upsert(&flat.join("told.txt"))]);
+        assert_eq!((has("deeper.txt"), has("told.txt")), (0, 1), "a change");
+        let settles = |name: &str, count: usize| {
+            let started = std::time::Instant::now();
+            while has(name) != count && started.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            has(name) == count
+        };
+        std::fs::write(flat.join("new.txt"), b"n").unwrap();
+        std::fs::create_dir(flat.join("other")).unwrap();
+        std::fs::write(flat.join("other").join("low.txt"), b"l").unwrap();
+        let mut session = Session::default();
+        let ask = Request::RescanMount { mount_point: wire(&flat) };
+        assert_eq!(session.answer(&state, ask), Response::Done);
+        assert!(settles("new.txt", 1) && settles("told.txt", 0), "Rescan Now");
+        assert_eq!(
+            (has("other"), has("low.txt"), has("deep.txt")),
+            (1, 0, 0),
+            "and it stays without subfolders"
+        );
+        // A drive that is not in the index is said so.
+        let ask = Request::RescanMount { mount_point: b"Q:/".to_vec() };
+        assert!(matches!(session.answer(&state, ask), Response::Error(_)));
+        // Seen first on a Saturday, it waits for Sunday at three, and is read once then.
+        const HOUR: i64 = 3600;
+        let saturday = (2 * 24 + 12) * HOUR;
+        std::fs::write(flat.join("later.txt"), b"l").unwrap();
+        state.rescan_due(&places, saturday);
+        state.rescan_due(&places, saturday + 14 * HOUR);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(has("later.txt"), 0, "not before its time");
+        state.rescan_due(&places, saturday + 16 * HOUR);
+        assert!(settles("later.txt", 1), "at its time");
+        std::fs::write(flat.join("after.txt"), b"a").unwrap();
+        state.rescan_due(&places, saturday + 17 * HOUR);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(has("after.txt"), 0, "once");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// What a volume's Include only leaves out of the scan does not come in with a change either.
+    #[test]
+    #[cfg(windows)]
+    fn changes_outside_include_only_stay_out() {
+        let base = std::env::temp_dir().join(format!(
+            "everywhere-only-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(base.join("in")).unwrap();
+        let drive = &base.to_string_lossy()[..2];
+        let store =
+            local::StoreConfig::parse(&format!("volume = {drive} | only {}", base.join("in").display()))
+                .unwrap();
+        let state = folder_index(Some(base.clone()), None);
+        state.set_volumes(&store);
+        state.rescan();
+        wait_for_scan(&state);
+        for name in ["in/kept.txt", "left.txt"] {
+            state.apply_live(vec![Change::Upsert {
+                path: format!("{}/{name}", base.to_string_lossy().replace('\\', "/")).into_bytes(),
+                size: 1,
+                mtime: 1,
+                flags: 0,
+                perm: everywhere_core::Perm { uid: 0, gid: 0, mode: 0 },
+                stamps: Default::default(),
+            }]);
+        }
+        assert_eq!(search_paths(&state, "kept.txt").len(), 1);
+        assert_eq!(search_paths(&state, "left.txt").len(), 0);
         std::fs::remove_dir_all(base).unwrap();
     }
 
@@ -5972,7 +6284,14 @@ f: network
             let state = folder_index(Some(root.clone()), None);
             let watch = local::WatchSetting { buffer_kb: 4, rescan_on_full, fast_rescan: false };
             state.set_extra(
-                vec![local::FolderSetting { path: root.clone(), monitor: true, rescan_minutes: 0, watch }],
+                vec![local::FolderSetting {
+                    path: root.clone(),
+                    monitor: true,
+                    subfolders: true,
+                    rescan_minutes: 0,
+                    schedule: None,
+                    watch,
+                }],
                 Vec::new(),
             );
             assert_eq!(state.watch_setting(&root), watch);
@@ -6369,8 +6688,8 @@ f: network
         };
         let current = Arc::clone(&state.current.read().unwrap());
         let index = current.index.as_ref().unwrap();
-        let fast = paths(&crate::windows_watch::rescan_changes(&root, index, true));
-        let full = paths(&crate::windows_watch::rescan_changes(&root, index, false));
+        let fast = paths(&crate::windows_watch::rescan_changes(&root, index, true, true));
+        let full = paths(&crate::windows_watch::rescan_changes(&root, index, false, true));
         drop(current);
         let has = |list: &[String], end: &str| list.iter().any(|p| p.ends_with(end));
         assert!(has(&fast, "changed/new.txt") && has(&fast, "changed/gone.txt"), "{fast:?}");

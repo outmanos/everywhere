@@ -54,6 +54,8 @@ pub struct WalkOptions {
     pub away: Away,
     /// Leaves the access control lists unread.
     pub no_acls: bool,
+    /// Lists the folders in the root without what is in them ("Index subfolders" off).
+    pub no_subfolders: bool,
     /// Counts up as folders and entries are read, for whoever wants to know that something still happens.
     pub progress: Option<Arc<AtomicU64>>,
 }
@@ -66,6 +68,7 @@ impl Default for WalkOptions {
             skip_root_names: Vec::new(),
             away: Away::default(),
             no_acls: false,
+            no_subfolders: false,
             progress: None,
         }
     }
@@ -155,6 +158,7 @@ struct Ctx {
     skip_root_names: Vec<Vec<u8>>,
     away: Away,
     progress: Option<Arc<AtomicU64>>,
+    no_subfolders: bool,
     bounds: Bounds,
     /// What the long paths of the folders take together.
     long_paths: AtomicUsize,
@@ -379,7 +383,7 @@ fn visit(ctx: &Ctx, dir: PathBuf, id: u32, mut enqueue: impl FnMut(PathBuf, u32)
             ctx.errors.fetch_add(1, Ordering::Relaxed);
             continue;
         }
-        if is_dir && !is_link && (ctx.root_dev.is_none() || dev == ctx.root_dev) {
+        if is_dir && !is_link && !ctx.no_subfolders && (ctx.root_dev.is_none() || dev == ctx.root_dev) {
             let found = ctx.next_id.load(Ordering::Relaxed);
             if ctx.bounds.allow(md.as_ref().ok().and_then(identity), found) {
                 subdirs.push((meta.len(), dir.join(&name)));
@@ -470,6 +474,7 @@ fn walk_with(
         skip_root_names: opts.skip_root_names.clone(),
         away: opts.away.clone(),
         progress: opts.progress.clone(),
+        no_subfolders: opts.no_subfolders,
         long_paths: AtomicUsize::new(0),
         #[cfg(target_os = "linux")]
         bounds: Bounds::of(&root),

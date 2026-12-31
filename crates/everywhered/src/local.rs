@@ -757,6 +757,8 @@ pub(crate) struct VolumeSetting {
     pub watch: WatchSetting,
     /// The FAT and Network Drives pages' "Update": read it again every so many minutes (0: never).
     pub update_minutes: u32,
+    /// Read it again at a day and an hour.
+    pub schedule: Option<Schedule>,
 }
 
 /// How a folder or volume is followed: the change buffer's size, whether a full buffer reads it again, and whether a
@@ -805,6 +807,52 @@ fn minutes(text: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("`{text}` is not a number of minutes"))
 }
 
+/// "Every day at 03:00", "Every Sunday at 03:00": a folder or volume is read again then. Written `| at day 03:00`,
+/// `| at sunday 03:00`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Schedule {
+    /// 0 is Sunday; None is every day.
+    pub weekday: Option<u32>,
+    /// Minutes after midnight, by the clock of this computer.
+    pub minute: u32,
+}
+
+impl Schedule {
+    const DAYS: [&str; 7] = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+
+    fn parse(text: &str) -> Result<Self, String> {
+        let wrong = || format!("`{text}` is not a day and an hour, such as day 03:00 or sunday 03:00");
+        let (day, time) = text.trim().split_once(' ').ok_or_else(wrong)?;
+        let day = day.to_ascii_lowercase();
+        let weekday = match Self::DAYS.iter().position(|d| *d == day) {
+            Some(day) => Some(day as u32),
+            None if day == "day" => None,
+            None => return Err(wrong()),
+        };
+        let (hour, minute) = time.trim().split_once(':').ok_or_else(wrong)?;
+        match (hour.parse::<u32>(), minute.parse::<u32>()) {
+            (Ok(hour @ 0..=23), Ok(minute @ 0..=59)) => Ok(Self { weekday, minute: hour * 60 + minute }),
+            _ => Err(wrong()),
+        }
+    }
+
+    /// The last time it was due at `now`; both in seconds since 1970 by the local clock.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn last_due(self, now: i64) -> i64 {
+        const DAY: i64 = 24 * 60 * 60;
+        let time = i64::from(self.minute) * 60;
+        let mut day = now.div_euclid(DAY);
+        if day * DAY + time > now {
+            day -= 1;
+        }
+        if let Some(weekday) = self.weekday {
+            // 1970-01-01 was a Thursday.
+            day -= (day + 4 - i64::from(weekday)).rem_euclid(7);
+        }
+        day * DAY + time
+    }
+}
+
 /// The file system kinds the volume pages name: `ntfs`, `refs`, `fat` (FAT, FAT32 and exFAT).
 pub(crate) fn filesystem_kind(filesystem: &str) -> &'static str {
     let fs = filesystem.to_ascii_lowercase();
@@ -825,8 +873,12 @@ pub(crate) struct FolderSetting {
     pub path: PathBuf,
     /// Follow its changes as they happen (on by default).
     pub monitor: bool,
+    /// What is in its folders too (on by default); off, only what is directly in it (`| no-subfolders`).
+    pub subfolders: bool,
     /// Read it again every so many minutes (0: never).
     pub rescan_minutes: u32,
+    /// Read it again at a day and an hour.
+    pub schedule: Option<Schedule>,
     pub watch: WatchSetting,
 }
 
@@ -909,7 +961,9 @@ impl StoreConfig {
                     let mut setting = FolderSetting {
                         path,
                         monitor: true,
+                        subfolders: true,
                         rescan_minutes: 0,
+                        schedule: None,
                         watch: WatchSetting::default(),
                     };
                     for part in parts {
@@ -917,6 +971,10 @@ impl StoreConfig {
                             setting.monitor = false;
                         } else if let Some(text) = part.strip_prefix("rescan ") {
                             setting.rescan_minutes = minutes(text).map_err(at)?;
+                        } else if let Some(text) = part.strip_prefix("at ") {
+                            setting.schedule = Some(Schedule::parse(text).map_err(at)?);
+                        } else if part == "no-subfolders" {
+                            setting.subfolders = false;
                         } else if setting.watch.take(part).map_err(at)? {
                         } else {
                             return Err(at(format!("`{part}` is not a folder setting")));
@@ -938,10 +996,13 @@ impl StoreConfig {
                         monitor: true,
                         watch: WatchSetting::default(),
                         update_minutes: 0,
+                        schedule: None,
                     };
                     for part in parts {
                         if let Some(text) = part.strip_prefix("update ") {
                             setting.update_minutes = minutes(text).map_err(at)?;
+                        } else if let Some(text) = part.strip_prefix("at ") {
+                            setting.schedule = Some(Schedule::parse(text).map_err(at)?);
                         } else if setting.watch.take(part).map_err(at)? {
                         } else if part == "exclude" {
                             setting.include = false;
@@ -2135,13 +2196,17 @@ mod tests {
                     FolderSetting {
                         path: "C:\\Data".into(),
                         monitor: true,
+                        subfolders: true,
                         rescan_minutes: 0,
+                        schedule: None,
                         watch: WatchSetting::default()
                     },
                     FolderSetting {
                         path: "D:\\Music".into(),
                         monitor: false,
+                        subfolders: true,
                         rescan_minutes: 60,
+                        schedule: None,
                         watch: WatchSetting { buffer_kb: 256, rescan_on_full: false, fast_rescan: true }
                     }
                 ]
@@ -2152,9 +2217,21 @@ mod tests {
                     && v.volumes[0].watch
                         == WatchSetting { buffer_kb: 32, rescan_on_full: false, fast_rescan: false }
             );
-            for bad in
-                ["volume = E: | buffer 0", "volume = E: | update never", "folder = C:\\x | buffer lots"]
-            {
+            let at = StoreConfig::parse(
+                "folder = C:\\x | no-subfolders | at sunday 03:00\nvolume = E: | at Day 23:05",
+            )
+            .unwrap();
+            assert!(!at.folders[0].subfolders);
+            assert_eq!(at.folders[0].schedule, Some(Schedule { weekday: Some(0), minute: 180 }));
+            assert_eq!(at.volumes[0].schedule, Some(Schedule { weekday: None, minute: 23 * 60 + 5 }));
+            for bad in [
+                "volume = E: | buffer 0",
+                "volume = E: | update never",
+                "volume = E: | at noon",
+                "volume = E: | at day 24:00",
+                "folder = C:\\x | at someday 03:00",
+                "folder = C:\\x | buffer lots",
+            ] {
                 assert!(StoreConfig::parse(bad).is_err(), "{bad}");
             }
             assert_eq!(c.file_lists, [PathBuf::from("C:\\lists\\a.efu")]);
@@ -2211,5 +2288,21 @@ mod tests {
         assert!(!runs.contains_key(&old) && runs.get(&new).map(|r| r.0) == Some(2));
         book.import(vec![(b"/old.txt".to_vec(), 3, now_filetime() - 100 * day)]);
         assert!(!book.runs_for(&index, 1).contains_key(&old), "and from then on");
+    }
+
+    /// "Rescan ... at": the time it was last due, whatever the time is now.
+    #[test]
+    fn a_schedule_knows_when_it_was_last_due() {
+        const HOUR: i64 = 3600;
+        const DAY: i64 = 24 * HOUR;
+        let daily = Schedule { weekday: None, minute: 180 };
+        // Day 3 after 1970-01-01, a Thursday, is a Sunday.
+        assert_eq!(daily.last_due(3 * DAY + 3 * HOUR - 1), 2 * DAY + 3 * HOUR);
+        assert_eq!(daily.last_due(3 * DAY + 3 * HOUR), 3 * DAY + 3 * HOUR);
+        let sunday = Schedule { weekday: Some(0), minute: 180 };
+        assert_eq!(sunday.last_due(3 * DAY + 3 * HOUR), 3 * DAY + 3 * HOUR);
+        assert_eq!(sunday.last_due(10 * DAY + 3 * HOUR - 1), 3 * DAY + 3 * HOUR);
+        assert_eq!(sunday.last_due(10 * DAY + 4 * HOUR), 10 * DAY + 3 * HOUR);
+        assert_eq!(sunday.last_due(9 * DAY + 23 * HOUR), 3 * DAY + 3 * HOUR);
     }
 }

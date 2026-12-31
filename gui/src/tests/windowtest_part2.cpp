@@ -1172,11 +1172,17 @@ void section30(WindowTestContext &ctx) {
         QEventLoop loop;
         const auto connection = QObject::connect(model, &ResultModel::searchProgress, &loop, [&](quint64 done, quint64 total, int phase) { seen.emplace_back(done, total, phase); });
         // A needle nobody searched for before: what was read is cached, and a cached search is quick.
-        window.setQuery(QStringLiteral("size:>100kb content:zq%1x").arg(QDateTime::currentMSecsSinceEpoch()));
+#ifdef Q_OS_WIN
+        // Small files: of large ones that are in memory the most a search may read (2 GiB) is read in a second.
+        const QString sizes = QStringLiteral("size:1..8kb");
+#else
+        const QString sizes = QStringLiteral("size:>100kb");
+#endif
+        window.setQuery(sizes + QStringLiteral(" content:zq%1x").arg(QDateTime::currentMSecsSinceEpoch()));
         bool finished = false, cancelled = false;
         QString why;
         const auto done = QObject::connect(model, &ResultModel::searchFinished, &loop, [&](bool ok, const QString &error, qint64) {
-            finished = true;
+            if (std::exchange(finished, true)) return;  // the search that waited runs at once, and can end before the loop does
             cancelled = !ok && error == QStringLiteral("cancelled");
             why = error;
             loop.quit();

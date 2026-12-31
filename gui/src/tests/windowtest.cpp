@@ -131,7 +131,7 @@ namespace {
 QStringList clipboardFiles() {
     QStringList files;
 #ifdef Q_OS_WIN
-    if (OpenClipboard(nullptr)) {
+    if (QGuiApplication::platformName() == QLatin1String("windows") && OpenClipboard(nullptr)) {
         if (HANDLE data = GetClipboardData(CF_HDROP)) {
             if (auto drop = static_cast<HDROP>(GlobalLock(data))) {
                 const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
@@ -1442,12 +1442,7 @@ int windowTest(const QString &socket) {
     if (wanted("87")) section87(context);
     if (wanted("88")) section88(context);
     if (wanted("89")) section89(context);
-#ifdef Q_OS_WIN
-    // Its stand-ins for programs are shell scripts: on Windows it would open real programs and print (#456).
-    if (wanted("90")) std::printf("skipped: section 90 is not made for Windows yet\n");
-#else
     if (wanted("90")) section90(context);
-#endif
     if (wanted("91")) section91(context);
     if (wanted("92")) section92(context);
     if (wanted("93")) section93(context);

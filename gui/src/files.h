@@ -81,6 +81,14 @@ bool changedSince(const QString &path, const QDateTime &when, const QDateTime &b
 bool link(const QString &target, const QString &name);
 // Starts a program with such arguments, on its own.
 bool start(const QString &program, const QStringList &arguments, const QString &folder = {});
+#ifdef Q_OS_WIN
+// Has Windows do what it has for the kind of a file under a verb: "edit", "print", "printto" (with the name of the printer)
+// or "runas". False when there is nothing for it; a question of Windows that was answered with No is no failure.
+bool verb(const QString &verb, const QString &path, const QString &parameters = {});
+QString defaultPrinter();
+// Takes what `start` and `verb` are to do instead of them, for the tests: the program or verb, then what it is given.
+inline std::function<bool(const QStringList &)> standIn;
+#endif
 
 // A path under which Qt can read a file while this lives; the file's own one unless the name is odd.
 class Readable {

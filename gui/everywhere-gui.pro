@@ -45,7 +45,7 @@ win32: RC_ICONS = $$PWD/resources/everywhere.ico
 win32: LIBS += -luuid -lole32 -lshell32 -lpropsys
 win32: HEADERS += src/pluginhost.h src/pluginhostapi.h
 win32: SOURCES += src/pluginhost.cpp src/pluginhostapi.cpp
-win32: LIBS += -lws2_32 -lcomctl32 -lcomdlg32 -lgdi32 -luxtheme
+win32: LIBS += -lwinspool -lws2_32 -lcomctl32 -lcomdlg32 -lgdi32 -luxtheme
 HEADERS += src/listselection.h src/protocol.h src/serviceworker.h src/resultmodel.h src/mainwindow.h src/appsettings.h src/optionsdialog.h src/previewpane.h src/bookmarksdialog.h src/commandline.h src/hotkey.h src/behavior.h src/marks.h src/thumbnails.h src/omissionsdialog.h src/look.h src/resultcolors.h src/importer.h src/importdialog.h src/bookmarkeditor.h src/filtereditor.h src/choices.h src/historydialog.h src/editdialogs.h src/advancedsearch.h src/toolsdialogs.h src/filtersdialog.h src/indexpages.h src/indexswitches.h src/windowsclipboard.h src/shellintegration.h src/serverpages.h src/updatecheck.h src/windowsproperties.h
 SOURCES += src/protocol.cpp src/serviceworker.cpp src/resultmodel.cpp src/mainwindow.cpp src/main.cpp src/appsettings.cpp src/optionsdialog.cpp src/previewpane.cpp src/bookmarksdialog.cpp src/commandline.cpp src/hotkey.cpp src/behavior.cpp src/marks.cpp src/thumbnails.cpp src/omissionsdialog.cpp src/look.cpp src/resultcolors.cpp src/importer.cpp src/importdialog.cpp src/bookmarkeditor.cpp src/filtereditor.cpp src/choices.cpp src/historydialog.cpp src/editdialogs.cpp src/advancedsearch.cpp src/toolsdialogs.cpp src/filtersdialog.cpp src/indexpages.cpp src/indexswitches.cpp src/windowsclipboard.cpp src/shellintegration.cpp src/serverpages.cpp src/updatecheck.cpp src/windowsproperties.cpp
 

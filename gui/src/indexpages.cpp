@@ -6,8 +6,11 @@
 #include "tooltips.h"
 #include "windowsstandalone.h"
 
+#include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
@@ -20,6 +23,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QRegularExpression>
@@ -29,6 +33,7 @@
 #include <QStorageInfo>
 #include <QThread>
 #include <QVBoxLayout>
+#include <optional>
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -782,6 +787,51 @@ constexpr int IncludeLineRole = Qt::UserRole + 16;
 // never), Fast rescan (`| buffer KB`, `| no-rescan-on-full`, `| update N`, `| fast-rescan`).
 constexpr int VolumeBufferRole = Qt::UserRole + 17, VolumeRescanFullRole = Qt::UserRole + 18, VolumeUpdateRole = Qt::UserRole + 19,
               VolumeFastRole = Qt::UserRole + 20;
+// "Rescan ... at", as the settings file has it (`day 03:00`, `sunday 03:00`; empty: not).
+constexpr int VolumeAtRole = Qt::UserRole + 24;
+
+// The two lists of "Rescan [every day] at [03:00]".
+struct DayAndHour {
+    QComboBox *day, *hour;
+
+    explicit DayAndHour(const QString &object) : day(new QComboBox), hour(new QComboBox) {
+        static const char *const names[] = {"sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"};
+        day->setObjectName(object + QStringLiteral("Day"));
+        hour->setObjectName(object + QStringLiteral("Hour"));
+        day->addItem(I18n::text("Every day"), QStringLiteral("day"));
+        QString language = qApp->property("everywhereDisplayLanguage").toString();
+        if (language.startsWith(QLatin1String("ku_"))) language = QStringLiteral("ckb_IQ");  // Qt has no days in it
+        const QLocale locale(language.isEmpty() ? QStringLiteral("en_US") : language);
+        // Qt counts from Monday to Sunday, 7.
+        for (int i = 0; i < 7; ++i) day->addItem(locale.standaloneDayName(i == 0 ? 7 : i), QLatin1String(names[i]));
+        for (int i = 0; i < 24; ++i) hour->addItem(QStringLiteral("%1:00").arg(i, 2, 10, QLatin1Char('0')));
+        setSpokenName(day, QStringLiteral("Res&can"));
+        setSpokenName(hour, QStringLiteral("Res&can"), QStringLiteral("at"));
+        set({});
+    }
+    QString value() const { return day->currentData().toString() + QLatin1Char(' ') + hour->currentText(); }
+    void set(const QString &value) const {
+        const QSignalBlocker a(day), b(hour);
+        const QString name = value.section(QLatin1Char(' '), 0, 0).toLower(), time = value.section(QLatin1Char(' '), 1).trimmed();
+        day->setCurrentIndex(qMax(0, day->findData(name)));
+        // The settings file can have another minute than the list.
+        if (!time.isEmpty() && hour->findText(time) < 0) hour->addItem(time);
+        hour->setCurrentIndex(hour->findText(time.isEmpty() ? QStringLiteral("03:00") : time));
+    }
+    void enable(bool on) const {
+        day->setEnabled(on);
+        hour->setEnabled(on);
+    }
+    QHBoxLayout *row(QAbstractButton *choice) const {
+        auto *line = new QHBoxLayout;
+        line->addWidget(choice);
+        line->addWidget(day);
+        line->addWidget(new QLabel(I18n::text("at")));
+        line->addWidget(hour);
+        line->addStretch(1);
+        return line;
+    }
+};
 
 // Whether the drive modes index the fixed NTFS volumes without a `volume` line (`auto-include-ntfs`, on by default).
 bool ntfsAutomatic() {
@@ -798,6 +848,7 @@ void loadVolume(QListWidgetItem *item, const QString &drive, const QString &kind
     item->setData(VolumeRescanFullRole, true);
     item->setData(VolumeUpdateRole, 0);
     item->setData(VolumeFastRole, false);
+    item->setData(VolumeAtRole, QString());
     item->setData(OnlyRole, QString());
     item->setData(VolumeMonitorRole, true);
     item->setData(UsnRole, false);
@@ -832,6 +883,7 @@ void loadVolume(QListWidgetItem *item, const QString &drive, const QString &kind
             else if (p.startsWith(QLatin1String("buffer "))) item->setData(VolumeBufferRole, p.mid(7).toInt());
             else if (p == QLatin1String("no-rescan-on-full")) item->setData(VolumeRescanFullRole, false);
             else if (p.startsWith(QLatin1String("update "))) item->setData(VolumeUpdateRole, p.mid(7).toInt());
+            else if (p.startsWith(QLatin1String("at "))) item->setData(VolumeAtRole, p.mid(3).trimmed());
             else if (p == QLatin1String("fast-rescan")) item->setData(VolumeFastRole, true);
         }
     }
@@ -915,6 +967,19 @@ QWidget *volumes(const QString &kind, const Actions &a) {
     middle->addWidget(volumes, 1);
     auto *column = new QVBoxLayout;
     column->addWidget(select);
+    // FAT and mapped drives have no journal to follow: one of them can be read again on its own.
+    const bool scheduled = network || kind == QLatin1String("fat");
+    if (scheduled) {
+        auto *now = button(I18n::text("Rescan N&ow"));
+        now->setObjectName(QStringLiteral("volumeRescanNow:") + kind);
+        if (a.rescanMount) {
+            QObject::connect(volumes, &QListWidget::currentItemChanged, now, [now](QListWidgetItem *item) { now->setEnabled(item != nullptr); });
+            QObject::connect(now, &QPushButton::clicked, w, [volumes, a] {
+                if (const auto *item = volumes->currentItem()) a.rescanMount(item->data(Qt::UserRole).toString());
+            });
+        }
+        column->addWidget(now);
+    }
     column->addWidget(rescan);
     column->addStretch(1);
     middle->addLayout(column);
@@ -927,7 +992,7 @@ QWidget *volumes(const QString &kind, const Actions &a) {
         only->setObjectName(QStringLiteral("volumeOnly:") + kind);
         only->setPlaceholderText(I18n::text("Every folder; or folders separated by ;"));
         auto *onlyRow = new QHBoxLayout;
-        onlyRow->addWidget(labelFor(I18n::text("Include &only:"), only, true));
+        onlyRow->addWidget(labelFor(scheduled ? I18n::text("Inclu&de only:") : I18n::text("Include &only:"), only, true));
         onlyRow->addWidget(only, 1);
         auto *monitor = check(I18n::text("&Monitor changes"), true, false);
         monitor->setObjectName(QStringLiteral("volumeMonitor:") + kind);
@@ -968,8 +1033,9 @@ QWidget *volumes(const QString &kind, const Actions &a) {
         box->addWidget(monitor);
         // FAT and mapped drives are followed by a directory watch: its buffer, what a full one does, and a schedule.
         QSpinBox *buffer = nullptr, *updateMinutes = nullptr;
-        QCheckBox *rescanFull = nullptr, *update = nullptr, *fast = nullptr;
-        if (kind == QLatin1String("fat") || network) {
+        QCheckBox *rescanFull = nullptr, *update = nullptr, *fast = nullptr, *atTime = nullptr;
+        std::optional<DayAndHour> at;
+        if (scheduled) {
             buffer = new QSpinBox;
             buffer->setObjectName(QStringLiteral("volumeBuffer:") + kind);
             buffer->setRange(4, 64 * 1024);
@@ -1004,15 +1070,23 @@ QWidget *volumes(const QString &kind, const Actions &a) {
             updateRow->addWidget(updateMinutes);
             updateRow->addStretch(1);
             box->addLayout(updateRow);
+            atTime = check(I18n::text("Res&can"), false, false);
+            atTime->setObjectName(QStringLiteral("volumeAt:") + kind);
+            at.emplace(QStringLiteral("volumeAt:%1:").arg(kind));
+            at->enable(false);
+            box->addLayout(at->row(atTime));
         }
         auto show = [=](QListWidgetItem *item) {
             for (QWidget *control : std::initializer_list<QWidget *>{include, only, monitor}) control->setEnabled(item != nullptr);
             if (buffer) {
-                for (QWidget *control : std::initializer_list<QWidget *>{buffer, rescanFull, update}) control->setEnabled(item != nullptr);
+                for (QWidget *control : std::initializer_list<QWidget *>{buffer, rescanFull, update, atTime}) control->setEnabled(item != nullptr);
                 if (fast) fast->setEnabled(item != nullptr);
                 updateMinutes->setEnabled(item && item->data(VolumeUpdateRole).toInt() > 0);
+                at->enable(item && !item->data(VolumeAtRole).toString().isEmpty());
                 if (item) {
-                    const QSignalBlocker a(buffer), b(rescanFull), c(update), d(updateMinutes);
+                    const QSignalBlocker a(buffer), b(rescanFull), c(update), d(updateMinutes), f(atTime);
+                    atTime->setChecked(!item->data(VolumeAtRole).toString().isEmpty());
+                    at->set(item->data(VolumeAtRole).toString());
                     buffer->setValue(item->data(VolumeBufferRole).toInt());
                     rescanFull->setChecked(item->data(VolumeRescanFullRole).toBool());
                     const int minutes = item->data(VolumeUpdateRole).toInt();
@@ -1052,6 +1126,8 @@ QWidget *volumes(const QString &kind, const Actions &a) {
                     item->setData(VolumeRescanFullRole, rescanFull->isChecked());
                     item->setData(VolumeUpdateRole, update->isChecked() ? updateMinutes->value() : 0);
                     updateMinutes->setEnabled(update->isChecked());
+                    item->setData(VolumeAtRole, atTime->isChecked() ? at->value() : QString());
+                    at->enable(atTime->isChecked());
                     if (fast) item->setData(VolumeFastRole, fast->isChecked());
                 }
                 if (usn) {
@@ -1070,7 +1146,12 @@ QWidget *volumes(const QString &kind, const Actions &a) {
         if (buffer) {
             QObject::connect(buffer, &QSpinBox::valueChanged, w, keep);
             QObject::connect(rescanFull, &QCheckBox::toggled, w, keep);
+            // After an interval or at an hour, one of them, as in Everything.
+            QObject::connect(update, &QCheckBox::toggled, atTime, [atTime](bool on) { if (on) atTime->setChecked(false); });
+            QObject::connect(atTime, &QCheckBox::toggled, update, [update](bool on) { if (on) update->setChecked(false); });
             QObject::connect(update, &QCheckBox::toggled, w, keep);
+            QObject::connect(atTime, &QCheckBox::toggled, w, keep);
+            for (QComboBox *choice : {at->day, at->hour}) QObject::connect(choice, &QComboBox::currentIndexChanged, w, keep);
             QObject::connect(updateMinutes, &QSpinBox::valueChanged, w, keep);
             if (fast) QObject::connect(fast, &QCheckBox::toggled, w, keep);
         }
@@ -1153,6 +1234,8 @@ namespace {
 constexpr int MonitorRole = Qt::UserRole + 1, RescanRole = Qt::UserRole + 2;
 // A folder's change buffer in KB, Rescan on full buffer and Fast rescan (`| buffer KB`, `| no-rescan-on-full`, `| fast-rescan`).
 constexpr int FolderBufferRole = Qt::UserRole + 21, FolderRescanFullRole = Qt::UserRole + 22, FolderFastRole = Qt::UserRole + 23;
+// "Rescan ... at" (`| at day 03:00`) and Index subfolders (`| no-subfolders` when off).
+constexpr int FolderAtRole = Qt::UserRole + 24, FolderSubfoldersRole = Qt::UserRole + 25;
 
 void folderDefaults(QListWidgetItem *item) {
     item->setData(MonitorRole, true);
@@ -1160,6 +1243,8 @@ void folderDefaults(QListWidgetItem *item) {
     item->setData(FolderBufferRole, 64);
     item->setData(FolderRescanFullRole, true);
     item->setData(FolderFastRole, false);
+    item->setData(FolderAtRole, QString());
+    item->setData(FolderSubfoldersRole, true);
 }
 
 // The lines for the extra folders and the file lists a page shows.
@@ -1174,6 +1259,9 @@ QString extraLines(QWidget *root) {
             if (item->data(FolderBufferRole).toInt() != 64) line += QStringLiteral(" | buffer %1").arg(item->data(FolderBufferRole).toInt());
             if (!item->data(FolderRescanFullRole).toBool()) line += QStringLiteral(" | no-rescan-on-full");
             if (item->data(FolderFastRole).toBool()) line += QStringLiteral(" | fast-rescan");
+            if (!item->data(FolderAtRole).toString().isEmpty()) line += QStringLiteral(" | at %1").arg(item->data(FolderAtRole).toString());
+            // A line a test or an older page made has no such data: its folders are indexed whole.
+            if (const QVariant subfolders = item->data(FolderSubfoldersRole); subfolders.isValid() && !subfolders.toBool()) line += QStringLiteral(" | no-subfolders");
             out += line + QLatin1Char('\n');
         }
     if (auto *lists = root->findChild<QListWidget *>(QStringLiteral("extraFileLists")))
@@ -1202,6 +1290,7 @@ QString extraLines(QWidget *root) {
                 if (!item->data(VolumeRescanFullRole).toBool()) watch += QStringLiteral(" | no-rescan-on-full");
                 if (item->data(VolumeUpdateRole).toInt() > 0) watch += QStringLiteral(" | update %1").arg(item->data(VolumeUpdateRole).toInt());
                 if (item->data(VolumeFastRole).toBool()) watch += QStringLiteral(" | fast-rescan");
+                if (!item->data(VolumeAtRole).toString().isEmpty()) watch += QStringLiteral(" | at %1").arg(item->data(VolumeAtRole).toString());
                 const bool plain = monitor && only.isEmpty() && watch.isEmpty();
                 if (include && plain && !item->data(IncludeLineRole).toBool() && !ntfsListed) continue;
                 // Without automatic inclusion a volume is out unless listed: no exclude line is needed.
@@ -1252,7 +1341,7 @@ QString extraLines(QWidget *root) {
 }
 }  // namespace
 
-QWidget *extraFoldersBox() {
+QWidget *extraFoldersBox(const Actions &a) {
     auto *g = new QGroupBox(I18n::text("More folders"));
     g->setObjectName(QStringLiteral("extraFoldersBox"));
     auto *v = new QVBoxLayout(g);
@@ -1270,6 +1359,8 @@ QWidget *extraFoldersBox() {
             else if (p.startsWith(QLatin1String("buffer "))) item->setData(FolderBufferRole, p.mid(7).toInt());
             else if (p == QLatin1String("no-rescan-on-full")) item->setData(FolderRescanFullRole, false);
             else if (p == QLatin1String("fast-rescan")) item->setData(FolderFastRole, true);
+            else if (p == QLatin1String("no-subfolders")) item->setData(FolderSubfoldersRole, false);
+            else if (p.startsWith(QLatin1String("at "))) item->setData(FolderAtRole, p.mid(3).trimmed());
         }
     }
     v->addWidget(labelFor(I18n::text("&Folders indexed beside the drives or the chosen folder:"), list));
@@ -1280,11 +1371,20 @@ QWidget *extraFoldersBox() {
     add->setObjectName(QStringLiteral("extraFolderAdd"));
     auto *remove = button(I18n::text("&Remove"), true);
     remove->setObjectName(QStringLiteral("extraFolderRemove"));
+    auto *custom = button(I18n::text("Add C&ustom..."), true);
+    custom->setObjectName(QStringLiteral("extraFolderAddCustom"));
+    auto *now = button(I18n::text("Rescan N&ow"));
+    now->setObjectName(QStringLiteral("extraFolderRescanNow"));
     column->addWidget(add);
+    column->addWidget(custom);
     column->addWidget(remove);
+    column->addWidget(now);
     column->addStretch(1);
     row->addLayout(column);
     v->addLayout(row);
+    auto *subfolders = check(I18n::text("&Index subfolders"), true, true);
+    subfolders->setObjectName(QStringLiteral("extraFolderSubfolders"));
+    v->addWidget(subfolders);
     auto *monitor = check(I18n::text("Attempt to &monitor changes"), true, true);
     monitor->setObjectName(QStringLiteral("extraFolderMonitor"));
     auto *never = new QRadioButton(I18n::text("Ne&ver rescan"));
@@ -1321,20 +1421,32 @@ QWidget *extraFoldersBox() {
     everyRow->addWidget(minutes);
     everyRow->addStretch(1);
     v->addLayout(everyRow);
+    auto *atTime = new QRadioButton(I18n::text("Res&can"));
+    atTime->setObjectName(QStringLiteral("extraFolderAt"));
+    const DayAndHour at(QStringLiteral("extraFolderAt"));
+    v->addLayout(at.row(atTime));
+    // The three are one choice, wherever their rows are.
+    auto *choice = new QButtonGroup(g);
+    for (QRadioButton *b : {never, every, atTime}) choice->addButton(b);
     // The settings show the selected folder's, and a change is kept with it.
     auto show = [=] {
         QListWidgetItem *item = list->currentItem();
-        for (QWidget *control : std::initializer_list<QWidget *>{monitor, never, every, minutes, buffer, rescanFull, fast}) control->setEnabled(item != nullptr);
+        for (QWidget *control : std::initializer_list<QWidget *>{subfolders, monitor, never, every, minutes, atTime, buffer, rescanFull, fast}) control->setEnabled(item != nullptr);
+        now->setEnabled(item && a.rescanMount);
+        at.enable(item && !item->data(FolderAtRole).toString().isEmpty());
         remove->setEnabled(item != nullptr);
         if (!item) return;
-        const QSignalBlocker a(monitor), b(never), c(every), d(minutes), e(buffer), f(rescanFull), g(fast);
+        const QSignalBlocker x(monitor), b(never), c(every), d(minutes), e(buffer), f(rescanFull), h(fast), i(atTime), j(subfolders);
+        const QVariant whole = item->data(FolderSubfoldersRole);
+        subfolders->setChecked(!whole.isValid() || whole.toBool());
+        const QString time = item->data(FolderAtRole).toString();
+        at.set(time);
         buffer->setValue(item->data(FolderBufferRole).toInt());
         rescanFull->setChecked(item->data(FolderRescanFullRole).toBool());
         fast->setChecked(item->data(FolderFastRole).toBool());
         monitor->setChecked(item->data(MonitorRole).toBool());
         const int rescan = item->data(RescanRole).toInt();
-        never->setChecked(rescan == 0);
-        every->setChecked(rescan > 0);
+        (!time.isEmpty() ? atTime : rescan > 0 ? every : never)->setChecked(true);
         if (rescan > 0) minutes->setValue(rescan);
     };
     auto keep = [=] {
@@ -1344,6 +1456,9 @@ QWidget *extraFoldersBox() {
             item->setData(FolderBufferRole, buffer->value());
             item->setData(FolderRescanFullRole, rescanFull->isChecked());
             item->setData(FolderFastRole, fast->isChecked());
+            item->setData(FolderSubfoldersRole, subfolders->isChecked());
+            item->setData(FolderAtRole, atTime->isChecked() ? at.value() : QString());
+            at.enable(atTime->isChecked());
         }
     };
     QObject::connect(list, &QListWidget::currentItemChanged, list, show);
@@ -1351,7 +1466,9 @@ QWidget *extraFoldersBox() {
     QObject::connect(buffer, &QSpinBox::valueChanged, list, keep);
     QObject::connect(rescanFull, &QCheckBox::toggled, list, keep);
     QObject::connect(fast, &QCheckBox::toggled, list, keep);
-    QObject::connect(every, &QRadioButton::toggled, list, keep);
+    QObject::connect(subfolders, &QCheckBox::toggled, list, keep);
+    for (QRadioButton *b : {every, atTime}) QObject::connect(b, &QRadioButton::toggled, list, keep);
+    for (QComboBox *b : {at.day, at.hour}) QObject::connect(b, &QComboBox::currentIndexChanged, list, keep);
     QObject::connect(minutes, &QSpinBox::valueChanged, list, keep);
     QObject::connect(add, &QPushButton::clicked, list, [list] {
         const QString folder = QFileDialog::getExistingDirectory(list, I18n::text("Add Folder"));
@@ -1359,6 +1476,38 @@ QWidget *extraFoldersBox() {
         auto *item = new QListWidgetItem(QDir::toNativeSeparators(folder), list);
         folderDefaults(item);
         list->setCurrentItem(item);
+    });
+    // Typed instead of chosen: a folder that is not there now, or that the dialog does not reach.
+    QObject::connect(custom, &QPushButton::clicked, list, [list] {
+        QInputDialog dialog(list);
+        dialog.setWindowTitle(I18n::text("Add Folder"));
+        dialog.setLabelText(I18n::name("&Folders:"));
+        // Shown first: the dialog makes its line and buttons then.
+        dialog.setTextValue(QString());
+        dialog.open();
+        auto *box = dialog.findChild<QDialogButtonBox *>();
+        QPushButton *ok = box ? box->button(QDialogButtonBox::Ok) : nullptr;
+        const auto path = [&dialog] {
+            const QString text = QDir::toNativeSeparators(dialog.textValue().trimmed());
+            const bool drive = text.size() > 2 && text[0].isLetter() && text[1] == QLatin1Char(':') && text[2] == QLatin1Char('\\');
+            return (drive || text.startsWith(QLatin1String("\\\\"))) && !text.contains(QLatin1Char('|')) ? text : QString();
+        };
+        if (ok) {
+            ok->setEnabled(false);
+            QObject::connect(&dialog, &QInputDialog::textValueChanged, ok, [ok, path] { ok->setEnabled(!path().isEmpty()); });
+        }
+        if (dialog.exec() != QDialog::Accepted || path().isEmpty()) return;
+        auto *item = new QListWidgetItem(path(), list);
+        folderDefaults(item);
+        list->setCurrentItem(item);
+    });
+    QObject::connect(now, &QPushButton::clicked, list, [list, a] {
+        const QListWidgetItem *item = list->currentItem();
+        if (!item) return;
+        // One added here just now is not in the index before Apply.
+        for (const QString &value : configValues(QStringLiteral("folder")))
+            if (value.section(QLatin1Char('|'), 0, 0).trimmed().compare(item->text(), Qt::CaseInsensitive) == 0) return a.rescanMount(item->text());
+        QMessageBox::information(list, I18n::name("Rescan N&ow"), I18n::text("Read with the rest of the index, and applied by restarting it."));
     });
     QObject::connect(remove, &QPushButton::clicked, list, [list] { delete list->currentItem(); });
     show();
@@ -1503,7 +1652,7 @@ QWidget *folders(const Actions &a) {
     auto *v = new QVBoxLayout(w);
     v->setContentsMargins(0, 0, 0, 0);
     v->addWidget(volumes(QString(), a), 1);
-    v->addWidget(extraFoldersBox());
+    v->addWidget(extraFoldersBox(a));
     return w;
 #else
     QVBoxLayout *box;

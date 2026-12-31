@@ -5,6 +5,7 @@
 #include "windowsclipboard.h"
 
 #include <QDir>
+#include <QGuiApplication>
 
 #include <windows.h>
 #include <objidl.h>
@@ -236,11 +237,15 @@ QString errorText(const char *what, HRESULT code) {
 
 namespace WindowsClipboard {
 
+// A window without a screen (the tests) has a clipboard of its own, and leaves the user's alone.
+static bool onScreen() { return QGuiApplication::platformName() == QLatin1String("windows"); }
+
 bool copyFiles(const QStringList &paths, bool move, QString *error) {
     if (paths.isEmpty()) {
         if (error) *error = QStringLiteral("Nothing to copy.");
         return false;
     }
+    if (!onScreen()) return false;
     OleSession ole;
     if (!ole.usable()) {
         if (error) *error = errorText("Windows did not start the clipboard service", ole.result);
@@ -260,6 +265,7 @@ bool copyFiles(const QStringList &paths, bool move, QString *error) {
 }
 
 bool isCutSelection() {
+    if (!onScreen()) return false;
     OleSession ole;
     if (!ole.usable()) return false;
     IDataObject *data = nullptr;

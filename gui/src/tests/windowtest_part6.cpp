@@ -2,6 +2,7 @@
 // EFU association) and Everything's switches that add or remove them. Everything goes to a registry key and a folder of
 // the test's own, never the user's.
 #include <ctime>
+#include <QStackedWidget>
 #include <QCheckBox>
 #include <QKeyEvent>
 #include <QGuiApplication>
@@ -1308,6 +1309,71 @@ void section68(WindowTestContext &ctx) {
         const bool gone = !without.contains(QRegularExpression(QStringLiteral("^(folder|file-list) ="), QRegularExpression::MultilineOption));
         if (removed != 1 || !gone) std::printf("  Folders page removal (%d): %s\n", removed, qPrintable(without));
         check(removed == 1 && gone, "and removing them takes their lines out");
+        {
+            OptionsDialog dialog(Options(), ctx.socket);
+            dialog.show();
+            auto *folders = dialog.findChild<QWidget *>(QStringLiteral("extraFoldersBox"));
+            auto *stack = dialog.findChild<QStackedWidget *>();
+            for (QWidget *page = folders; page && stack; page = page->parentWidget())
+                if (stack->indexOf(page) >= 0) { stack->setCurrentWidget(page); break; }
+            for (int i = 0; i < 10; ++i) QCoreApplication::processEvents();
+            QStringList squashed;
+            for (QWidget *control : folders->findChildren<QWidget *>())
+                if (control->isVisible() && (qobject_cast<QAbstractButton *>(control) || qobject_cast<QComboBox *>(control)) && control->height() < control->minimumSizeHint().height())
+                    squashed << QStringLiteral("%1 %2 of %3").arg(control->objectName()).arg(control->height()).arg(control->minimumSizeHint().height());
+            if (!squashed.isEmpty()) std::printf("  %s; the stack %d of %d, the page %d (for its width %d)\n", qPrintable(squashed.join(QStringLiteral(", "))), stack->height(), stack->minimumSizeHint().height(), stack->currentWidget()->minimumSizeHint().height(), stack->currentWidget()->heightForWidth(stack->width()));
+            check(squashed.isEmpty(), "every control of the Folders page has its full height; the page scrolls");
+        }
+        // Add Custom..., Index subfolders, a day and an hour, and Rescan Now.
+        const QString typed = QStringLiteral("Q:\\not there"), start = read();
+        QString custom;
+        bool refused = false, shown = false, asked = false;
+        for (const bool first : {true, false}) {
+            OptionsDialog dialog(Options(), ctx.socket);
+            QStringList mounts;
+            QObject::connect(&dialog, &OptionsDialog::rescanMountRequested, [&](const QString &path) { mounts << path; });
+            auto *folders = dialog.findChild<QListWidget *>(QStringLiteral("extraFolders"));
+            auto *at = dialog.findChild<QRadioButton *>(QStringLiteral("extraFolderAt"));
+            auto *day = dialog.findChild<QComboBox *>(QStringLiteral("extraFolderAtDay")), *hour = dialog.findChild<QComboBox *>(QStringLiteral("extraFolderAtHour"));
+            auto *subfolders = dialog.findChild<QCheckBox *>(QStringLiteral("extraFolderSubfolders"));
+            auto *add = dialog.findChild<QPushButton *>(QStringLiteral("extraFolderAddCustom")), *now = dialog.findChild<QPushButton *>(QStringLiteral("extraFolderRescanNow"));
+            if (!folders || !at || !day || !hour || !subfolders || !add || !now) break;
+            if (first) {
+                QTimer::singleShot(0, [&] {
+                    auto *box = qobject_cast<QInputDialog *>(QApplication::activeModalWidget());
+                    if (!box) return;
+                    QPushButton *ok = box->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
+                    box->setTextValue(QStringLiteral("not a path"));
+                    refused = !ok->isEnabled();
+                    box->setTextValue(typed);
+                    if (ok->isEnabled()) ok->click();
+                    else box->reject();
+                });
+                add->click();
+                if (folders->count() != 1) break;
+                subfolders->setChecked(false);
+                at->setChecked(true);
+                day->setCurrentIndex(day->findData(QStringLiteral("sunday")));
+                hour->setCurrentIndex(hour->findText(QStringLiteral("04:00")));
+                QCoreApplication::processEvents();
+                dialog.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Apply)->click();
+                custom = read();
+            } else {
+                folders->setCurrentRow(0);
+                shown = at->isChecked() && !subfolders->isChecked() && day->currentData() == QLatin1String("sunday") && hour->currentText() == QLatin1String("04:00") && day->isEnabled();
+                now->click();
+                asked = mounts == QStringList{typed};
+            }
+        }
+        {
+            QFile out(config);
+            if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)) out.write(start.toUtf8());
+        }
+        if (!custom.contains(QStringLiteral("folder = %1 | at sunday 04:00 | no-subfolders").arg(typed)) || !refused || !shown || !asked)
+            std::printf("  Add Custom (%d %d %d): %s\n", refused, shown, asked, qPrintable(custom));
+        check(refused && custom.contains(QStringLiteral("folder = %1 | at sunday 04:00 | no-subfolders").arg(typed)),
+              "Add Custom... takes a typed folder, and Index subfolders and a day and an hour are saved with it");
+        check(shown && asked, "and shown again; Rescan Now asks for that folder");
     }
     // The volume pages: the selected volume's settings and the volumes included automatically.
     {
@@ -1355,7 +1421,8 @@ void section68(WindowTestContext &ctx) {
     // (a drive not connected), so the file is put back by hand afterwards.
     for (const QString &kind : {QStringLiteral("fat"), QStringLiteral("network")}) {
         const QString start = read();
-        auto applyWatch = [&] {
+        QString mount;
+        auto applyWatch = [&](bool at) {
             OptionsDialog dialog(Options(), ctx.socket);
             auto *list = dialog.findChild<QListWidget *>(QStringLiteral("volumes:") + kind);
             if (!list) return -1;
@@ -1369,18 +1436,33 @@ void section68(WindowTestContext &ctx) {
             dialog.findChild<QCheckBox *>(QStringLiteral("volumeUpdate:") + kind)->setChecked(true);
             dialog.findChild<QSpinBox *>(QStringLiteral("volumeUpdateMinutes:") + kind)->setValue(45);
             if (auto *fast = dialog.findChild<QCheckBox *>(QStringLiteral("volumeFast:") + kind)) fast->setChecked(true);
+            if (at) {
+                dialog.findChild<QCheckBox *>(QStringLiteral("volumeAt:") + kind)->setChecked(true);
+                auto *hour = dialog.findChild<QComboBox *>(QStringLiteral("volumeAt:%1:Hour").arg(kind));
+                hour->setCurrentIndex(hour->findText(QStringLiteral("23:00")));
+                QObject::connect(&dialog, &OptionsDialog::rescanMountRequested, [&](const QString &path) { mount = path; });
+                dialog.findChild<QPushButton *>(QStringLiteral("volumeRescanNow:") + kind)->click();
+            }
             QCoreApplication::processEvents();
             QPushButton *apply = dialog.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Apply);
             if (!apply->isEnabled()) return -2;
             apply->click();
             return 1;
         };
-        const int set = applyWatch();
-        const QString with = read();
-        {
+        auto putBack = [&] {
             QFile out(config);
             if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)) out.write(start.toUtf8());
-        }
+        };
+        const int set = applyWatch(false);
+        const QString with = read();
+        putBack();
+        const int scheduled = applyWatch(true);
+        const QString timed = read();
+        putBack();
+        const bool hourOnly = timed.contains(QStringLiteral("| at day 23:00")) && !timed.contains(QStringLiteral("| update"));
+        if (scheduled != 1 || !hourOnly || mount != QLatin1String("Q:/")) std::printf("  %s at an hour (%d, %s): %s\n", qPrintable(kind), scheduled, qPrintable(mount), qPrintable(timed));
+        check(scheduled == 1 && hourOnly && mount == QLatin1String("Q:/"),
+              qPrintable(QStringLiteral("a volume of the %1 page is read again at an hour instead of after an interval, and by Rescan Now").arg(kind)));
         const QString line = kind == QLatin1String("network") ? QStringLiteral("volume = Q: | buffer 128 | no-rescan-on-full | update 45 | fast-rescan")
                                                               : QStringLiteral("volume = Q: | buffer 128 | no-rescan-on-full | update 45");
         if (set != 1 || !with.contains(line)) std::printf("  %s watch settings (%d): %s\n", qPrintable(kind), set, qPrintable(with));

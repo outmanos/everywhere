@@ -528,11 +528,22 @@ void MainWindow::makeExtraCommands() {
     add(m_hiddenFile, QStringLiteral("Print"), [this] {
         const QList<ev::Row> rows = firstRows();
         if (!reachable(rows)) return;
-        for (const ev::Row &row : rows)
-            if (!row.isDir() && !Files::start(QStringLiteral("lp"), {ev::decodePath(row.path)})) {
-                setStatus(I18n::text("Could not start %1").arg(QStringLiteral("lp")), true);
+        for (const ev::Row &row : rows) {
+            if (row.isDir()) continue;
+            const QString path = ev::decodePath(row.path);
+#ifdef Q_OS_WIN
+            // What prints this kind of file; not every kind has something.
+            const QString program = QFileInfo(path).fileName();
+            const bool started = Files::verb(QStringLiteral("print"), path);
+#else
+            const QString program = QStringLiteral("lp");
+            const bool started = Files::start(program, {path});
+#endif
+            if (!started) {
+                setStatus(I18n::text("Could not start %1").arg(program), true);
                 return;
             }
+        }
     });
     add(m_hiddenFile, QStringLiteral("Open With"), [this] {
         // The paths are taken first: the rows may be gone when the dialog closes.
@@ -1066,12 +1077,14 @@ void MainWindow::findAndSelect() {
     setStatus(found ? I18n::text("Selected: %1").arg(found) : I18n::text("Nothing to select"), found == 0);
 }
 
-// File > Edit: the text editor the desktop has for plain text.
+// File > Edit: the text editor the desktop has for plain text; on Windows what edits this kind of file.
 void MainWindow::editSelected() {
+#ifndef Q_OS_WIN
     QString launcher;
     QProcess query;
     query.start(QStringLiteral("xdg-mime"), {QStringLiteral("query"), QStringLiteral("default"), QStringLiteral("text/plain")});
     if (query.waitForFinished(2000)) launcher = QString::fromUtf8(query.readAllStandardOutput()).trimmed();
+#endif
     int started = 0;
     const QList<ev::Row> rows = firstRows();
     if (!reachable(rows)) return;
@@ -1079,8 +1092,12 @@ void MainWindow::editSelected() {
         if (started >= 10) break;
         const QString path = ev::decodePath(row.path);
         if (row.isDir()) continue;
+#ifdef Q_OS_WIN
+        const bool launched = Files::verb(QStringLiteral("edit"), path);
+#else
         const bool launched = !launcher.isEmpty() && !QStandardPaths::findExecutable(QStringLiteral("gtk-launch")).isEmpty() &&
                               Files::start(QStringLiteral("gtk-launch"), {launcher, path});
+#endif
         if (launched || QDesktopServices::openUrl(Files::url(path))) ++started;
     }
     if (!started) setStatus(I18n::text("Select a file first"), true);
@@ -1088,21 +1105,35 @@ void MainWindow::editSelected() {
 
 // File > Print To: sends the selected files to the printer the system prints to by default.
 void MainWindow::printSelected() {
+#ifdef Q_OS_WIN
+    const QString printer = Files::defaultPrinter();
+    const auto print = [&printer](const QString &path) {
+        // Few kinds of files have a program that is told which printer; the others print to this one anyway.
+        return (!printer.isEmpty() && Files::verb(QStringLiteral("printto"), path, QLatin1Char('"') + printer + QLatin1Char('"'))) || Files::verb(QStringLiteral("print"), path);
+    };
+#else
+    const auto print = [](const QString &path) { return Files::start(QStringLiteral("lpr"), {path}); };
     if (QStandardPaths::findExecutable(QStringLiteral("lpr")).isEmpty()) {
         setStatus(I18n::text("This needs %1, which is not installed").arg(QStringLiteral("lpr (CUPS)")), true);
         return;
     }
+#endif
     int sent = 0;
+    QString failed;
     const QList<ev::Row> rows = firstRows();
     if (!reachable(rows)) return;
     for (const ev::Row &row : rows) {
         if (sent >= 10) break;
-        if (!row.isDir() && Files::start(QStringLiteral("lpr"), {ev::decodePath(row.path)})) ++sent;
+        if (row.isDir()) continue;
+        const QString path = ev::decodePath(row.path);
+        if (print(path)) ++sent;
+        else failed = QFileInfo(path).fileName();
     }
+    if (!failed.isEmpty()) return setStatus(I18n::text("Could not start %1").arg(failed), true);
     setStatus(sent ? I18n::text("Sent to the printer: %1").arg(sent) : I18n::text("Select a file first"), sent == 0);
 }
 
-// File > Run As: runs a selected program as the administrator, through pkexec, after asking.
+// File > Run As: runs a selected program as the administrator: through pkexec, after asking; on Windows, which asks itself.
 void MainWindow::runSelectedAs() {
     QStringList programs;
     for (const ev::Row &row : firstRows()) {
@@ -1114,12 +1145,17 @@ void MainWindow::runSelectedAs() {
         setStatus(I18n::text("Select a program first"), true);
         return;
     }
+#ifdef Q_OS_WIN
+    for (const QString &p : programs)
+        if (!Files::verb(QStringLiteral("runas"), p)) setStatus(I18n::text("Could not start %1").arg(QFileInfo(p).fileName()), true);
+#else
     if (QStandardPaths::findExecutable(QStringLiteral("pkexec")).isEmpty()) {
         setStatus(I18n::text("This needs %1, which is not installed").arg(QStringLiteral("pkexec (polkit)")), true);
         return;
     }
     if (QMessageBox::question(this, I18n::name("&Open"), (I18n::text("Run as the administrator?") + QStringLiteral("\n\n%1")).arg(Files::shown(programs.join(QLatin1Char('\n'))))) != QMessageBox::Yes) return;
     for (const QString &p : programs) Files::start(QStringLiteral("pkexec"), {p});
+#endif
 }
 
 // File > Increment Run Count and Decrement Run Count: one more or one less for each selected item.
