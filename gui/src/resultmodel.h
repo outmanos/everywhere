@@ -20,6 +20,8 @@
 #include "resultcolors.h"
 #include "protocol.h"
 
+class FileIcons;
+
 class ServiceWorker;
 
 class Thumbnails;
@@ -313,6 +315,7 @@ private:
     QString m_textColorsKey;
     int m_thumbSize = 0;
     mutable QHash<QString, QIcon> m_icons;
+    std::shared_ptr<FileIcons> m_fileIcons;
     // Pages that have arrived, oldest first in `m_order`, and pages asked for but not here yet.
     mutable QHash<int, QVector<ev::Row>> m_pages;
     mutable QList<int> m_order;

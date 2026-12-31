@@ -1,5 +1,6 @@
 #include "i18n.h"
 #include "resultmodel.h"
+#include "fileicons.h"
 #include "files.h"
 #include "windowsproperties.h"
 #include <QMimeData>
@@ -71,6 +72,9 @@ ResultModel::ResultModel(const QString &socketPath, QObject *parent) : QAbstract
     if (const QIcon file = nativeIcons.icon(QFileIconProvider::File); !file.isNull()) m_fileIcon = file;
     if (m_folderIcon.isNull() || m_folderIcon.pixmap(16).toImage() == m_fileIcon.pixmap(16).toImage())
         m_folderIcon = folderFallback();
+    m_fileIcons = FileIcons::shared();
+    m_folderIcon = FileIcons::kept(m_fileIcons, QStringLiteral(":folder"), m_folderIcon);
+    m_fileIcon = FileIcons::kept(m_fileIcons, QStringLiteral(":file"), m_fileIcon);
 #endif
     m_thumbs = new Thumbnails(this);
     connect(m_thumbs, &Thumbnails::ready, this, [this] {
@@ -1065,7 +1069,7 @@ QIcon ResultModel::iconFor(const ev::Row &row) const {
             const QString key = QStringLiteral("drive:") + path.left(2).toUpper();
             auto it = m_icons.constFind(key);
             if (it == m_icons.constEnd()) {
-                QIcon icon = shellIcon(path);
+                QIcon icon = FileIcons::kept(m_fileIcons, key, shellIcon(path));
                 if (icon.isNull()) icon = m_folderIcon;
                 it = m_icons.insert(key, icon);
             }
@@ -1086,7 +1090,7 @@ QIcon ResultModel::iconFor(const ev::Row &row) const {
     // the type's own icon, which is what Explorer shows.
     QIcon icon;
     if (!suffix.isEmpty()) {
-        icon = shellIcon(QStringLiteral("shell-icon.") + suffix);
+        icon = FileIcons::kept(m_fileIcons, key, shellIcon(QStringLiteral("shell-icon.") + suffix));
     }
     // A few file kinds carry an icon of their own rather than their type's.
     if ((suffix == QLatin1String("exe") || suffix == QLatin1String("lnk") || suffix == QLatin1String("ico") ||
