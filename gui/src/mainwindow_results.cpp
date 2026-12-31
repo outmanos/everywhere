@@ -438,6 +438,7 @@ void MainWindow::runSearch(bool keep) {
 }
 
 void MainWindow::onSearchFinished(bool ok, const QString &error, qint64 milliseconds) {
+    noteFollowed(milliseconds);
     m_searching = false;
     m_selectionComing = false;
     hideProgress();
@@ -942,11 +943,19 @@ void MainWindow::headerClicked(int column, bool second) {
     refreshKeepingSelection();
 }
 
+void MainWindow::noteFollowed(qint64 milliseconds) {
+    m_followRest = qMin<qint64>(milliseconds * 5, 10000);
+    m_followed.start();
+}
+
 void MainWindow::refreshIfChanged() {
     // The service reports a counter that changes with its index. Not while a search is pending, or when updates are stopped.
     if (m_debounce.isActive() || m_searching || m_updateMode == 2) return;
     // Nor while nobody can see the list (in the tray, minimized): following a whole drive takes the service 1% of a core.
     if (!isVisible() || isMinimized() || (windowHandle() && !windowHandle()->isExposed())) return;
+    // Nor right after one that took long (a search that reads files, a sort of millions by a property): where files change
+    // all the time it would keep every processor busy.
+    if (m_followed.isValid() && m_followed.elapsed() < m_followRest) return;
     m_model->pollStatus();
 }
 

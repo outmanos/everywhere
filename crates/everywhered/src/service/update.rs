@@ -200,7 +200,7 @@ impl State {
         out.sort_unstable();
         let gone: Vec<u32> = out.iter().map(|&at| h.ids[at as usize]).collect();
         take_out(&mut h.ids, &out);
-        let mut come = search.among(index, &ids, Beside { totals, visible: &visible, runs: &runs });
+        let mut come = search.among(index, &ids, Beside { totals, visible: Some(&visible), runs: &runs });
         come.retain(|&id| index.is_visible(&visible, id));
         come.sort_unstable_by(|&a, &b| order(a, b));
         let into = put_in(&mut h.ids, &come, |a, b| order(a, b).is_lt());

@@ -554,6 +554,8 @@ protected:
 private slots:
     bool canSortFurther(int column) const;  // as the second key of a sort
     void refreshIfChanged();
+    // The list was brought up to date, which took this long: the next look waits accordingly.
+    void noteFollowed(qint64 milliseconds);
     void refreshAsSelected();
     void showHiddenRows();
     void onRowsMoving(const ev::Update &update, const QVector<quint32> &places);
@@ -957,4 +959,6 @@ private:
     static void restorePaneView(QTableView *view, ResultModel *model, const TabState &state, QAbstractItemView *scrollView);
     void placeCurrent(int row);
     QElapsedTimer m_lastRefresh;
+    QElapsedTimer m_followed;
+    qint64 m_followRest = 0;
 };

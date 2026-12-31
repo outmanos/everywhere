@@ -102,7 +102,8 @@ pub struct Followed(Node);
 pub struct Beside<'a> {
     /// The sizes of the folders.
     pub totals: &'a [u64],
-    pub visible: &'a crate::Visibility,
+    /// What the caller may see; all of it without.
+    pub visible: Option<&'a crate::Visibility>,
     pub runs: &'a Runs,
 }
 
@@ -207,7 +208,7 @@ pub(super) fn holds(
             idx.is_dir(id)
                 && beside.is_some_and(|(b, children)| {
                     let (f, d) = children.get(&id).copied().unwrap_or_default();
-                    idx.is_open(b.visible, id)
+                    b.visible.is_none_or(|v| idx.is_open(v, id))
                         && cmp.holds(i128::from(if *files { f } else { 0 } + if *folders { d } else { 0 }))
                 })
         }
@@ -225,7 +226,7 @@ pub(super) fn run_of(beside: Option<(Beside<'_>, &Children)>, id: u32) -> (u32, 
 
 impl Index {
     /// How many files and folders the caller may see are in each of the folders `ids`, which are in order.
-    pub(super) fn children_of(&self, ids: &[u32], visible: &crate::Visibility) -> Children {
+    pub(super) fn children_of(&self, ids: &[u32], visible: Option<&crate::Visibility>) -> Children {
         let mut wanted = Bits::zeros(self.len());
         ids.iter().filter(|&&id| self.is_dir(id)).for_each(|&id| wanted.set(id));
         let inside = self.parent.par_iter().enumerate().filter(|&(id, &parent)| {
@@ -233,7 +234,7 @@ impl Index {
         });
         let inside: Vec<u32> = inside.map(|(id, _)| id as u32).collect();
         let mut children = Children::new();
-        for id in inside.into_iter().filter(|&id| self.is_visible(visible, id)) {
+        for id in inside.into_iter().filter(|&id| visible.is_none_or(|v| self.is_visible(v, id))) {
             let (files, folders) = children.entry(self.parent[id as usize]).or_default();
             *if self.is_dir(id) { folders } else { files } += 1;
         }

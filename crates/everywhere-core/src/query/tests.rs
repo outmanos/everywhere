@@ -4318,7 +4318,8 @@ fn followed_lists_find_what_new_searches_find() {
             let (Ok(new), Some(followed)) = (idx.query(&text, &opts), idx.follows(&text, &opts, NOW)) else {
                 continue;
             };
-            let kept = followed.among(&idx, &ids, Beside { totals: &totals, visible: &visible, runs: &runs });
+            let kept =
+                followed.among(&idx, &ids, Beside { totals: &totals, visible: Some(&visible), runs: &runs });
             compared += 1;
             let marks = Marks::new(&text, &opts).unwrap_or_else(|e| panic!("seed {seed}: `{text}`: {e:?}"));
             let word = ONE.iter().find_map(|m| text.strip_prefix(m)).unwrap_or(&text);

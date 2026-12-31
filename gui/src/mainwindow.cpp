@@ -1564,7 +1564,10 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
         if (!instead.isEmpty()) m_hint += QLatin1Char(' ') + I18n::text("Did you mean %1?").arg(instead + QLatin1Char(':'));
         updateSelectionStatus();
     });
-    connect(m_model, &ResultModel::updateFinished, this, [this](bool ok) { onUpdateFinished(ok); });
+    connect(m_model, &ResultModel::updateFinished, this, [this](bool ok, qint64 milliseconds) {
+        noteFollowed(milliseconds);
+        onUpdateFinished(ok);
+    });
     connect(m_model, &ResultModel::rowsMoving, this, &MainWindow::onRowsMoving);
     connect(m_model, &ResultModel::fileListChanged, this, &MainWindow::fileListChanged);
     connect(m_model, &ResultModel::statusPolled, this, &MainWindow::onStatusPolled);

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use everywhere_core::content::{Algo, ContentSource, ShellValue};
 use everywhere_core::exclude::Excludes;
 use everywhere_core::filelist::{self, FileList};
-use everywhere_core::listdiff::{list_diff, ranges_of};
+use everywhere_core::listdiff::{list_diff, moved, put_in, ranges_of, take_out};
 use everywhere_core::props::{PropSource, PropStore, extract};
 use everywhere_core::proto::{
     DATE_RUN, DESCENDING, DISK_SIZE, FILE_ID, FRESH, HARD_LINKS, JOURNAL_CREATED, JOURNAL_DELETED,
@@ -22,7 +22,7 @@ use everywhere_core::proto::{
 };
 use everywhere_core::query::{ResultOptions, result_options};
 use everywhere_core::savefile;
-use everywhere_core::{Change, Index, NameOrder, QueryOptions, SortKey};
+use everywhere_core::{Beside, Change, Index, NameOrder, QueryOptions, SortKey};
 
 use crate::changelog::{ChangeLog, Changed};
 use crate::local::{self, Journal, KeptHashes, Limits, LocalReader, RunBook, Stop};
@@ -81,6 +81,10 @@ impl Snapshot {
 struct Searched {
     version: u64,
     scan: u64,
+    /// How many entries the index had.
+    entries: u32,
+    /// When the search was made (Unix seconds): `dm:today` is of that day.
+    made: i64,
 }
 
 /// How long the index from before a scan stays for the lists shown from it.
@@ -2286,6 +2290,8 @@ struct Session {
     /// The index the last search's hits are numbered in: a selection names rows of that search even when the
     /// index has moved on since (on a whole drive it does all the time).
     searched: Option<Searched>,
+    /// The run history that search was made with.
+    runs: Arc<everywhere_core::Runs>,
     /// The list this connection searches instead of the folder index, and the text of one being sent.
     list: Option<Arc<FileList>>,
     building: Option<(String, Vec<u8>)>,
@@ -2518,12 +2524,125 @@ impl Session {
         Response::Results { total: hits.len() as u64, version, selection: Vec::new(), rows }
     }
 
+    /// What the search `key` is made with on `snapshot`.
+    fn query_options(&self, state: &FolderIndex, snapshot: &Snapshot, key: &SearchKey) -> QueryOptions {
+        let &SearchKey { flags, utc_offset, match_options, .. } = key;
+        QueryOptions {
+            match_case: flags & MATCH_CASE != 0,
+            match_path: flags & MATCH_PATH != 0,
+            whole_word: flags & WHOLE_WORD != 0,
+            regex: flags & REGEX != 0,
+            utc_offset: i64::from(utc_offset),
+            zone: crate::http::zone(utc_offset),
+            week_start: self.dates.map_or_else(week_start, |d| d.1),
+            day_first: self.dates.map_or_else(day_first, |d| d.0),
+            date_text: date_text(),
+            content_type: content_type(),
+            diacritics: match_options & OPT_DIACRITICS != 0,
+            prefix: match_options & OPT_PREFIX != 0,
+            suffix: match_options & OPT_SUFFIX != 0,
+            ignore_punctuation: match_options & OPT_IGNORE_PUNCTUATION != 0,
+            ignore_whitespace: match_options & OPT_IGNORE_WHITESPACE != 0,
+            and_over_or: match_options & OPT_AND_OVER_OR != 0,
+            operator_words: match_options & OPT_OPERATOR_WORDS != 0,
+            wildcards_anywhere: match_options & OPT_WILDCARDS_ANYWHERE != 0,
+            folder_totals: Some(Arc::clone(&snapshot.totals)),
+            runs: Some(state.runs_for(snapshot)),
+            ..QueryOptions::default()
+        }
+    }
+
+    /// `update` for a search and an order that look at each entry by itself (`Index::follows`, `Index::orders_by`), by
+    /// looking at the entries that changed and no others, as the service on Linux does: on Windows something changes each
+    /// second, and a new search of everything each time kept every processor busy. `None`, with the list as it was, when
+    /// that is not enough.
+    fn quick_update(
+        &mut self,
+        state: &FolderIndex,
+        snapshot: &Snapshot,
+        old: Searched,
+        changed: &Changed,
+    ) -> Option<Response> {
+        /// With more than this a search is as quick; by path, where each comparison writes two paths, sooner.
+        const FEW: usize = 4096;
+        const FEW_BY_PATH: usize = 512;
+        let index = snapshot.index.as_ref()?;
+        let entries = index.len() as u32;
+        let (key, ..) = self.results.as_ref()?;
+        let by_runs = |key| matches!(key, SortKey::RunCount | SortKey::DateRun);
+        let sort = SortKey::from_code(key.sort).filter(|&sort| index.orders_by(sort) || by_runs(sort))?;
+        let touched = changed.modified.len() + changed.removed.len() + (entries - old.entries) as usize;
+        let few = if sort == SortKey::Path { FEW_BY_PATH } else { FEW };
+        if touched > few || !self.then.is_empty() || self.shaping.any() {
+            return None;
+        }
+        let search = index.follows(&key.query, &self.query_options(state, snapshot, key), old.made)?;
+        // The list in its whole order: the rows the window has keep theirs, and by name it does not change.
+        self.order_to(state, usize::MAX);
+        let (mix, runs) = (self.mix, state.runs_for(snapshot));
+        let (key, hits, sorted) = self.results.as_mut()?;
+        if !*sorted {
+            return None;
+        }
+        let mut ids: Vec<u32> = changed.modified.iter().chain(&changed.removed).copied().collect();
+        ids.extend(old.entries..entries);
+        // What was opened since, and what took the place of something that had been.
+        if !Arc::ptr_eq(&runs, &self.runs) {
+            ids.extend(runs.iter().filter(|(id, run)| self.runs.get(id) != Some(run)).map(|(&id, _)| id));
+            ids.extend(self.runs.keys().filter(|id| !runs.contains_key(id)));
+        }
+        if search.counts_children() {
+            let around: Vec<u32> = ids.iter().filter_map(|&id| index.parent(id)).collect();
+            ids.extend(around);
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        // All of them go out of the list, and those the search finds now come in at their places.
+        let totals: &[u64] = &snapshot.totals;
+        let descending = key.flags & DESCENDING != 0;
+        let run = |id: u32| {
+            let (count, last) = runs.get(&id).copied().unwrap_or_default();
+            if sort == SortKey::RunCount { u64::from(count) } else { last as u64 }
+        };
+        let order = |a: u32, b: u32| {
+            if !by_runs(sort) {
+                return index.list_cmp((sort, descending, mix), totals, a, b);
+            }
+            let by_name = || index.list_cmp((SortKey::Name, false, false), totals, a, b);
+            let order = run(a).cmp(&run(b)).then_with(by_name);
+            if descending { order.reverse() } else { order }
+        };
+        let mut wanted = vec![false; index.len()];
+        ids.iter().for_each(|&id| wanted[id as usize] = true);
+        let places = hits.iter().enumerate().filter(|&(_, &id)| wanted[id as usize]);
+        let out: Vec<u32> = places.map(|(at, _)| at as u32).collect();
+        let gone: Vec<u32> = out.iter().map(|&at| hits[at as usize]).collect();
+        take_out(hits, &out);
+        let mut come = search.among(index, &ids, Beside { totals, visible: None, runs: &runs });
+        come.sort_unstable_by(|&a, &b| order(a, b));
+        let into = put_in(hits, &come, |a, b| order(a, b).is_lt());
+        let diff = moved(&gone, &out, &come, &into);
+        key.version = snapshot.version;
+        let (total, props_wanted) = (hits.len() as u64, key.flags & PROPS != 0);
+        self.runs = runs;
+        self.searched = Some(Searched { version: snapshot.version, entries, ..old });
+        let props = props_wanted.then(|| state.props_for(snapshot));
+        Some(Response::Update {
+            total,
+            version: snapshot.version,
+            removed: ranges_of(&diff.removed),
+            inserted: ranges_of(&diff.inserted),
+            updated: ranges_of(&diff.updated),
+            rows: come.iter().map(|&id| wire_row(index, snapshot, props.as_deref(), id)).collect(),
+        })
+    }
+
     /// `Request::Update`: the last search again on the index as it is now, answered with what moved in its list.
     fn update(&mut self, state: &Arc<FolderIndex>) -> Response {
         if self.list.is_some() {
             return Response::Error("a file list does not change".into());
         }
-        let (Some((key, hits, _)), Some(old)) = (self.results.as_ref(), self.searched) else {
+        let (Some((_, hits, _)), Some(old)) = (self.results.as_ref(), self.searched) else {
             return Response::Error("no results".into());
         };
         let renumbered = || Response::Error("the index was read again; search again".into());
@@ -2541,6 +2660,11 @@ impl Session {
                 rows: Vec::new(),
             };
         }
+        let changed = state.changes.lock().unwrap_or_else(|e| e.into_inner()).since(old.version);
+        if let Some(update) = changed.and_then(|changed| self.quick_update(state, &current, old, &changed)) {
+            return update;
+        }
+        let Some((key, ..)) = self.results.as_ref() else { return Response::Error("no results".into()) };
         drop(current);
         let search = |fresh: u8| Request::Search {
             query: key.query.clone(),
@@ -2798,33 +2922,13 @@ impl Session {
                             version,
                             index.len(),
                         );
-                        let options = QueryOptions {
-                            match_case: flags & MATCH_CASE != 0,
-                            match_path: flags & MATCH_PATH != 0,
-                            whole_word: flags & WHOLE_WORD != 0,
-                            regex: flags & REGEX != 0,
-                            utc_offset: i64::from(utc_offset),
-                            zone: crate::http::zone(utc_offset),
-                            week_start: self.dates.map_or_else(week_start, |d| d.1),
-                            day_first: self.dates.map_or_else(day_first, |d| d.0),
-                            date_text: date_text(),
-                            content_type: content_type(),
-                            diacritics: match_options & OPT_DIACRITICS != 0,
-                            prefix: match_options & OPT_PREFIX != 0,
-                            suffix: match_options & OPT_SUFFIX != 0,
-                            ignore_punctuation: match_options & OPT_IGNORE_PUNCTUATION != 0,
-                            ignore_whitespace: match_options & OPT_IGNORE_WHITESPACE != 0,
-                            and_over_or: match_options & OPT_AND_OVER_OR != 0,
-                            operator_words: match_options & OPT_OPERATOR_WORDS != 0,
-                            wildcards_anywhere: match_options & OPT_WILDCARDS_ANYWHERE != 0,
-                            folder_totals: Some(Arc::clone(&snapshot.totals)),
-                            runs: Some(state.runs_for(&snapshot)),
-                            domain,
-                            ..QueryOptions::default()
-                        };
+                        let options = QueryOptions { domain, ..self.query_options(state, &snapshot, &key) };
                         // Properties read in the background, and file contents read now when the search asks.
                         let props = state.props_for(&snapshot);
                         let reader = LocalReader::new(index, self.limits).unless(&self.stop);
+                        let made = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |d| d.as_secs() as i64);
                         let hits = match index.query_full(&key.query, &options, Some(&*props), Some(&reader))
                         {
                             Ok(hits) => hits,
@@ -2834,7 +2938,13 @@ impl Session {
                         self.shaping = result_options(&key.query, &options).unwrap_or_default();
                         self.results = Some((key, hits, false));
                         self.ordered = 0;
-                        self.searched = Some(Searched { version: snapshot.version, scan: snapshot.scan });
+                        self.runs = state.runs_for(&snapshot);
+                        self.searched = Some(Searched {
+                            version: snapshot.version,
+                            scan: snapshot.scan,
+                            entries: index.len() as u32,
+                            made,
+                        });
                     }
                     // Where the kept selection is needs the whole list in order, not only the page asked for; so do
                     // `count:` (the first so many) and the `folders-first:` functions (folders before or after the rest).
@@ -5796,6 +5906,27 @@ f: network
         }
         println!("a change {:?}, an update {:?}, a search {:?}", changed / 10, updated / 10, searched / 10);
         memory("after more changes");
+        // Every file listed, as a window shows it when nothing is searched, and a click on a row meanwhile.
+        for sort in [SortKey::Name, SortKey::Path, SortKey::Size, SortKey::Modified] {
+            let mut session = Session::default();
+            let mut timed = |request: Request| {
+                let began = Instant::now();
+                let answer = session.answer(&state, request);
+                assert!(!matches!(answer, Response::Error(_)), "{answer:?}");
+                began.elapsed()
+            };
+            let first = timed(search("", sort));
+            let click = timed(Request::Selection { ranges: vec![(0, 0)] });
+            let size = timed(Request::Hashes { algo: TOTAL_SIZE, offset: 0, limit: 1 });
+            *state.rest_until.lock().unwrap() = None;
+            change(100 + u32::from(sort.code()));
+            let update = timed(Request::Update);
+            *state.rest_until.lock().unwrap() = None;
+            change(200 + u32::from(sort.code()));
+            let again = timed(Request::Update);
+            println!("{sort:?}: search {first:?}, click {click:?} + {size:?}, update {update:?}, {again:?}");
+        }
+        memory("after all files listed");
     }
 
     /// A batch of changes goes into the one index there is; while a search that takes long looks at it, into a copy that
@@ -5916,20 +6047,20 @@ f: network
         state.set_recent_changes(false);
         let sorts = [SortKey::Name, SortKey::Size, SortKey::Path, SortKey::Modified, SortKey::Extension];
         *state.fast_sorts.write().unwrap() = vec![SortKey::Size, SortKey::Modified];
-        let search = |sort: SortKey, descending: bool, limit: u32| Request::Search {
-            query: "top".into(),
+        let search = |query: &str, sort: SortKey, descending: bool| Request::Search {
+            query: query.into(),
             flags: FRESH | MATCH_PATH | if descending { DESCENDING } else { 0 },
             sort: sort.code(),
             utc_offset: 0,
             offset: 0,
-            limit,
+            limit: 1000,
             match_options: 0,
         };
         type Shown = Vec<(Vec<u8>, u64, i64)>;
         let shown =
             |rows: &[Row]| -> Shown { rows.iter().map(|r| (r.path.clone(), r.size, r.mtime)).collect() };
-        let find = |session: &mut Session, sort, descending| {
-            let Response::Results { rows, .. } = session.answer(&state, search(sort, descending, 1000))
+        let find = |session: &mut Session, query, sort, descending| {
+            let Response::Results { rows, .. } = session.answer(&state, search(query, sort, descending))
             else {
                 panic!("no results")
             };
@@ -5938,10 +6069,16 @@ f: network
         let mut lists: Vec<_> = sorts
             .iter()
             .flat_map(|&sort| [(sort, false), (sort, true)])
-            .map(|(sort, descending)| {
+            .flat_map(|(sort, descending)| {
+                // By path and name, by the size of files and folders, by what is in a folder, by two at once, and one that
+                // is searched anew each time.
+                ["top", "size:>60", "child-count:>2", "file: !f1", "f1 | folder:", "count:5 f"]
+                    .map(|query| (query, sort, descending))
+            })
+            .map(|(query, sort, descending)| {
                 let mut session = Session::default();
-                let rows = find(&mut session, sort, descending);
-                (sort, descending, session, rows)
+                let rows = find(&mut session, query, sort, descending);
+                (query, sort, descending, session, rows)
             })
             .collect();
         for round in 0..150 {
@@ -5970,7 +6107,7 @@ f: network
             let snapshot = Arc::clone(&state.current.read().unwrap());
             assert_eq!(*snapshot.totals, snapshot.index.as_ref().unwrap().folder_totals());
             drop(snapshot);
-            for (n, (sort, descending, session, had)) in lists.iter_mut().enumerate() {
+            for (n, (query, sort, descending, session, had)) in lists.iter_mut().enumerate() {
                 // Some fall behind by several changes.
                 if random(3) == 0 {
                     continue;
@@ -5998,8 +6135,8 @@ f: network
                     }
                 }
                 assert_eq!(had.len() as u64, total);
-                let fresh = find(&mut Session::default(), *sort, *descending);
-                assert_eq!(*had, fresh, "round {round}, list {n}: {sort:?} {descending}");
+                let fresh = find(&mut Session::default(), query, *sort, *descending);
+                assert_eq!(*had, fresh, "round {round}, list {n}: {query} {sort:?} {descending}");
             }
         }
         assert_eq!(state.current.read().unwrap().copies, 0);
