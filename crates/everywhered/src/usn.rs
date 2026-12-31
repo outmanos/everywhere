@@ -110,13 +110,13 @@ pub(crate) struct Positions {
 }
 
 impl Positions {
-    const HEAD: &str = "positions 2\n";
+    const HEAD: &str = "positions 3\n";
 
     pub(crate) fn load(path: &Path) -> Option<Self> {
         let text = String::from_utf8(savefile::load(path, 1 << 20).ok()?).ok()?;
         let mut out = Positions::default();
-        // Without it the index was kept while changes in folders the user cannot list were left out (#461): not brought
-        // up to date, but read again once.
+        // Without it the index was kept while some mode left out what the user cannot list (#461, #472): not brought up to
+        // date, but read again once.
         let text = text.strip_prefix(Self::HEAD)?;
         for line in text.lines() {
             let mut words = line.split_whitespace();

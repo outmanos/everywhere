@@ -29,6 +29,23 @@ This puts `everywhere`, `es` and `everywhered` in `/usr/local/bin`, creates a se
 
 **To uninstall:** run `sudo packaging/linux/uninstall.sh`. It removes everything this installer added.
 
+### Windows
+
+You'll need:
+
+- Rust, with one of these for linking: the "Desktop development with C++" part of the Visual Studio Build Tools (Rust's default on Windows), or the `x86_64-pc-windows-gnu` toolchain, which uses MinGW
+- Qt 6.9.1 for MinGW and its MinGW 13.1 compiler, both from the Qt installer. The script expects them in `C:\Qt`; `-Qt` and `-MinGw` take other folders.
+
+Then, from the project folder:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools/windows-dev.ps1
+```
+
+This builds everything, puts it in `target\stage-dev` and starts it in the tray.
+
+With the Visual Studio tools, `everywhered.exe` and `es.exe` need Microsoft's C++ runtime (`VCRUNTIME140.dll`) to run. If you copy them to a PC without it, set `RUSTFLAGS` to `-C target-feature=+crt-static` before building, which puts it inside the programs.
+
 ### Arch package
 
 This builds a package from the code and installs it with `pacman`:

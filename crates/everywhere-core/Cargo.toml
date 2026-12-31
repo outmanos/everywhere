@@ -26,5 +26,8 @@ unicode-normalization = "0.1"
 libc = "0.2"
 everywhere-sys = { path = "../everywhere-sys" }
 
+[target.'cfg(windows)'.dependencies]
+everywhere-sys = { path = "../everywhere-sys" }
+
 [lints]
 workspace = true

@@ -58,6 +58,8 @@ pub struct WalkOptions {
     pub no_subfolders: bool,
     /// Counts up as folders and entries are read, for whoever wants to know that something still happens.
     pub progress: Option<Arc<AtomicU64>>,
+    /// Set by whoever no longer wants the answer: `walk_current_thread` ends at the next folder.
+    pub stop: Option<Arc<AtomicBool>>,
 }
 
 impl Default for WalkOptions {
@@ -70,6 +72,7 @@ impl Default for WalkOptions {
             no_acls: false,
             no_subfolders: false,
             progress: None,
+            stop: None,
         }
     }
 }
@@ -440,6 +443,12 @@ pub fn walk_current_thread(root: &Path, opts: &WalkOptions, budget: u64) -> io::
         while let Some((dir, id)) = pending.pop() {
             if ctx.full.load(Ordering::Relaxed) {
                 break;
+            }
+            if opts.stop.as_ref().is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "nobody waits for the index any more",
+                ));
             }
             visit(ctx, dir, id, |path, child| pending.push((path, child)));
         }

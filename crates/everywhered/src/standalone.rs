@@ -16,9 +16,9 @@ use everywhere_core::proto::{
     JOURNAL_MODIFIED, JOURNAL_MOVED, JOURNAL_RENAMED, KEEP_SELECTION, MATCH_CASE, MATCH_PATH, MAX_HASH_ROWS,
     MAX_JOURNAL_ROWS, MAX_REQUEST, MAX_RESPONSE, MAX_ROWS, MAX_THEN_KEYS, NOT_ALL_READ, OPT_AND_OVER_OR,
     OPT_DIACRITICS, OPT_IGNORE_PUNCTUATION, OPT_IGNORE_WHITESPACE, OPT_OPERATOR_WORDS, OPT_PREFIX,
-    OPT_SUFFIX, OPT_WILDCARDS_ANYWHERE, PARENT_FILE_ID, PHASE_QUERYING, PHASE_SORTING, PROPERTY_FLAG,
-    PROPERTY_NUMBER, PROPERTY_TEXT, PROPERTY_TIME, PROPS, REGEX, RUN_COUNT, Request, Response, Row,
-    SORT_NONE, SORT_PROPERTY, TOTAL_SIZE, WHOLE_WORD, read_frame, write_frame,
+    OPT_SUFFIX, OPT_WILDCARDS_ANYWHERE, PARENT_FILE_ID, PHASE_QUERYING, PHASE_READING, PHASE_SORTING,
+    PROPERTY_FLAG, PROPERTY_NUMBER, PROPERTY_TEXT, PROPERTY_TIME, PROPS, REGEX, RUN_COUNT, Request, Response,
+    Row, SORT_NONE, SORT_PROPERTY, TOTAL_SIZE, WHOLE_WORD, read_frame, write_frame,
 };
 use everywhere_core::query::{ResultOptions, result_options};
 use everywhere_core::savefile;
@@ -83,6 +83,14 @@ pub(crate) struct FolderIndex {
     scanning: AtomicBool,
     /// A rescan was asked for while one ran: the settings it is for may be newer than those the running one has read.
     scan_again: AtomicBool,
+    /// How many drives the first scan has read, and of how many: until then the window says so (`Response::Progress`).
+    drives_read: Mutex<Option<(usize, usize)>>,
+    /// The drives (`d:`) that could not be read: their journal positions are not kept, so a restart reads them, and how
+    /// often in a row a scan was tried again for them.
+    #[cfg(windows)]
+    unread: Mutex<std::collections::BTreeSet<String>>,
+    #[cfg(windows)]
+    retries: AtomicU32,
     /// Where the index is kept between runs, so the first search after a start does not wait for a scan.
     cache: Option<PathBuf>,
     /// False with -no-db or -read-only: the saved index, its properties and journal positions are not written.
@@ -168,6 +176,9 @@ pub(crate) struct FolderIndex {
     /// The Service mode reads the journals through the service (this process may not open a volume).
     #[cfg(windows)]
     journal_via_service: bool,
+    /// In the Helper mode the process that reads the drives and their journals.
+    #[cfg(windows)]
+    helper: Option<Arc<crate::windows_index::Helper>>,
 }
 
 impl FolderIndex {
@@ -233,11 +244,21 @@ impl FolderIndex {
             #[cfg(windows)]
             journal_via_service: matches!(source, crate::windows_index::Source::Service),
             #[cfg(windows)]
+            helper: match &source {
+                crate::windows_index::Source::Helper(helper) => Some(Arc::clone(helper)),
+                _ => None,
+            },
+            #[cfg(windows)]
             source: source.into(),
             current: RwLock::new(saved),
             connections: Mutex::default(),
             scanning: AtomicBool::new(false),
             scan_again: AtomicBool::new(false),
+            drives_read: Mutex::new(None),
+            #[cfg(windows)]
+            unread: Mutex::default(),
+            #[cfg(windows)]
+            retries: AtomicU32::new(0),
             cache,
             save_db: !db.no_db && !db.read_only,
             pending: Mutex::new(Vec::new()),
@@ -780,8 +801,7 @@ impl FolderIndex {
     /// Reads the exclusions from the config file again, for the scan that starts. A file that is missing has none; one
     /// with a mistake is reported and excludes nothing, so the index stays whole rather than empty.
     fn read_excludes(&self) -> Excludes {
-        let text =
-            self.config.as_deref().and_then(|path| std::fs::read_to_string(path).ok()).unwrap_or_default();
+        let text = self.config.as_deref().and_then(|path| config_text_of(path).ok()).unwrap_or_default();
         let excludes = Excludes::parse(&text).unwrap_or_else(|why| {
             eprintln!("everywhered.conf: {why}; nothing is excluded");
             Excludes::default()
@@ -1113,18 +1133,25 @@ impl FolderIndex {
         self.journal_via_service
     }
 
-    /// A volume's USN journal as it is now: read here, or in the Service mode asked of the service.
+    #[cfg(windows)]
+    pub(crate) fn has_helper(&self) -> bool {
+        self.helper.is_some()
+    }
+
+    /// A volume's USN journal as it is now: read here, or asked of the service or the helper in their modes.
     #[cfg(windows)]
     pub(crate) fn journal_query(&self, drive: &str) -> io::Result<Option<everywhere_sys::UsnJournal>> {
         if self.journal_via_service {
             crate::windows_index::service_journal(Path::new(drive), 0, 0, 0).map(|batch| batch.journal)
+        } else if let Some(helper) = &self.helper {
+            helper.journal(Path::new(drive), 0, 0, 0).map(|batch| batch.journal)
         } else {
             everywhere_sys::usn_query(Path::new(drive))
         }
     }
 
     /// What a volume's journal changed from `from` on (at most `max` records): the paths, the renames, and where the
-    /// next read starts. In the Service mode the service reads it and sends what is at those paths.
+    /// next read starts. In the Service and Helper modes the other process reads it and sends what is at those paths.
     #[cfg(windows)]
     pub(crate) fn journal_read(
         &self,
@@ -1134,8 +1161,14 @@ impl FolderIndex {
         max: u32,
     ) -> io::Result<crate::windows_index::JournalBatch> {
         let volume = Path::new(drive);
-        if self.journal_via_service {
-            let batch = crate::windows_index::service_journal(volume, journal.id, from, max)?;
+        let asked = match &self.helper {
+            _ if self.journal_via_service => {
+                Some(crate::windows_index::service_journal(volume, journal.id, from, max)?)
+            }
+            Some(helper) => Some(helper.journal(volume, journal.id, from, max)?),
+            None => None,
+        };
+        if let Some(batch) = asked {
             return match batch.journal {
                 Some(now) if now.id == journal.id => Ok(batch),
                 _ => Err(io::Error::other("the journal changed")),
@@ -1154,7 +1187,7 @@ impl FolderIndex {
 
     #[cfg(windows)]
     fn config_text(&self) -> String {
-        self.config.as_deref().and_then(|path| std::fs::read_to_string(path).ok()).unwrap_or_default()
+        self.config.as_deref().and_then(|path| config_text_of(path).ok()).unwrap_or_default()
     }
 
     #[cfg(windows)]
@@ -1179,6 +1212,9 @@ impl FolderIndex {
     /// A journal's batch is in the index (or waits for the scan that runs): a later save keeps the position.
     #[cfg(windows)]
     pub(crate) fn usn_applied(&self, drive: &str, position: crate::usn::Position, changed: bool) {
+        if self.unread.lock().unwrap_or_else(|e| e.into_inner()).contains(drive) {
+            return;
+        }
         self.usn.lock().unwrap_or_else(|e| e.into_inner()).volumes.insert(drive.to_owned(), position);
         if changed {
             self.usn_dirty.store(true, Ordering::Release);
@@ -1296,18 +1332,124 @@ impl FolderIndex {
         Some(reuse)
     }
 
-    /// The fixed drives as `Source::scan(None)` reads them, except that a drive in `reuse` keeps its part of the
-    /// index being served (the saved one, brought up to date by its journal) instead of being read again.
+    /// The chosen folder, or the fixed NTFS drives, each read on its own (a drive in `reuse` keeps its part of the index
+    /// being served, the saved one brought up to date by its journal). While there is no index yet, what is read already
+    /// is served after each drive. A drive that cannot be read keeps the part it had, if any, is said on the error output
+    /// and does not take the others with it. Also whether it is worth trying again by itself.
     #[cfg(windows)]
-    fn scan_reusing(
+    fn scan_drives(
         &self,
         reuse: &std::collections::BTreeMap<String, crate::usn::Position>,
-    ) -> io::Result<Index> {
+        excludes: &Excludes,
+    ) -> (io::Result<Index>, bool) {
+        self.unread.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let read =
+            |root: &Path| self.source.lock().unwrap_or_else(|error| error.into_inner()).scan(Some(root));
+        // The service may be about to start (at the start of Windows) or to be updated; the other modes read by themselves.
+        let passes = |error: &io::Error| {
+            self.journal_via_service && !error.to_string().ends_with(crate::windows_index::TOO_LARGE)
+        };
         let current = Arc::clone(&self.current.read().unwrap_or_else(|e| e.into_inner()));
-        let previous = current.index.as_ref().ok_or_else(|| io::Error::other("no saved index"))?;
-        keep_or_read(previous, &everywhere_sys::fixed_ntfs_roots()?, reuse, &mut |root| {
-            self.source.lock().unwrap_or_else(|error| error.into_inner()).scan(Some(root))
-        })
+        let first = current.index.is_none();
+        let progress = |done: usize, of: usize| {
+            if first {
+                *self.drives_read.lock().unwrap_or_else(|e| e.into_inner()) = Some((done, of));
+            }
+        };
+        if let Some(root) = &self.root {
+            progress(0, 1);
+            let result = read(root);
+            let again = result.as_ref().is_err_and(passes);
+            return (result, again);
+        }
+        let roots = match everywhere_sys::fixed_ntfs_roots() {
+            Ok(roots) if roots.is_empty() => {
+                return (Err(io::Error::other(crate::windows_index::NO_DRIVES)), false);
+            }
+            Ok(roots) => system_drive_first(roots),
+            Err(error) => return (Err(error), false),
+        };
+        progress(0, roots.len());
+        let result = keep_or_read(
+            current.index.as_ref(),
+            &roots,
+            reuse,
+            &mut |root| read(root),
+            &mut |done, parts| {
+                progress(done, roots.len());
+                if first && done < roots.len() && !parts.is_empty() {
+                    self.serve_so_far(parts, excludes);
+                }
+            },
+        );
+        let (parts, failed) = result;
+        let again = failed.iter().any(|(_, error)| passes(error));
+        let mut unread = self.unread.lock().unwrap_or_else(|e| e.into_inner());
+        for (root, error) in &failed {
+            eprintln!("everywhere: cannot index {}: {error}", root.display());
+            unread.extend(crate::usn::drive_of_root(root));
+        }
+        drop(unread);
+        if !again {
+            self.retries.store(0, Ordering::Relaxed);
+        }
+        if parts.is_empty() {
+            let error =
+                failed.into_iter().next().map_or_else(|| io::Error::other("no drive was read"), |f| f.1);
+            return (Err(error), again);
+        }
+        (crate::windows_index::combine(parts), again)
+    }
+
+    /// Serves the drives read so far while the first scan goes on, with what changed on them meanwhile. The scan's
+    /// result takes its place whole, and only that is saved.
+    #[cfg(windows)]
+    fn serve_so_far(&self, parts: &[Index], excludes: &Excludes) {
+        let Ok(index) = everywhere_core::IndexBuilder::join_copied(parts) else { return };
+        let index = self.volume_filtered(index);
+        let index = if excludes.is_empty() { index } else { index.filtered(excludes) };
+        let mut index = with_volume_labels(index);
+        index.omit(self.omit.load(Ordering::Relaxed));
+        let mut snapshot = Snapshot {
+            totals: Arc::new(index.folder_totals()),
+            name_order: index.name_order(),
+            ..Snapshot::default()
+        };
+        let _writer = self.live_lock.lock().unwrap_or_else(|error| error.into_inner());
+        let mut current = self.current.write().unwrap_or_else(|e| e.into_inner());
+        snapshot.version = current.version.wrapping_add(1);
+        snapshot.scan = current.scan.wrapping_add(1);
+        // They stay waiting for the whole index too.
+        let mut changes = self.pending.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        changes.sort_by_key(|change| change_path(change).len());
+        let changes = self.within_settings(&index, changes);
+        self.apply_to(&mut snapshot, index, &changes);
+        *current = Arc::new(snapshot);
+    }
+
+    /// Scans again after a while for the drives that could not be read; the others keep their part. After half a minute
+    /// first, then ever less often.
+    #[cfg(windows)]
+    fn scan_later(self: &Arc<Self>) {
+        let tries = self.retries.fetch_add(1, Ordering::Relaxed);
+        let scan = self.current.read().unwrap_or_else(|e| e.into_inner()).scan;
+        let state = Arc::clone(self);
+        std::thread::spawn(move || {
+            std::thread::sleep(retry_after(tries));
+            let current = Arc::clone(&state.current.read().unwrap_or_else(|e| e.into_inner()));
+            // Another scan was made meanwhile, or is.
+            if current.scan != scan || state.scanning.load(Ordering::Acquire) {
+                return;
+            }
+            if current.index.is_some() && state.root.is_none() {
+                let mut kept = state.usn.lock().unwrap_or_else(|e| e.into_inner()).volumes.clone();
+                kept.retain(|drive, _| {
+                    !state.unread.lock().unwrap_or_else(|e| e.into_inner()).contains(drive)
+                });
+                *state.reuse.lock().unwrap_or_else(|e| e.into_inner()) = kept;
+            }
+            state.rescan();
+        });
     }
 
     /// Applies what a watch found, without reading the tree again. Changes that arrive while a scan
@@ -1450,6 +1592,9 @@ impl FolderIndex {
             let mut arrived = arrived;
             if let Some(index) = snapshot.index.as_ref() {
                 arrived = self.within_settings(index, arrived);
+                // On a drive the first scan has not read yet nothing is known: it waits for the whole index.
+                let roots: Vec<Vec<u8>> = index.live_roots().iter().map(|&id| index.path_bytes(id)).collect();
+                arrived.retain(|change| roots.iter().any(|root| is_below(change_path(change), root)));
                 let mut early = self.journaled_early.lock().unwrap_or_else(|error| error.into_inner());
                 let known = index.find_paths(&arrived.iter().map(change_path).collect::<Vec<_>>());
                 let moves = self.moves_in(&arrived);
@@ -1626,16 +1771,16 @@ impl FolderIndex {
             let excludes = state.read_excludes();
             // And the journals' positions: what changes from here on is replayed on top, so the tree holds all before.
             #[cfg(windows)]
-            let marks = state.usn_marks();
+            let mut marks = state.usn_marks();
             // Fast reindexing: the drives that keep their part (taken once, by the first scan after the start).
             #[cfg(windows)]
             let reuse = std::mem::take(&mut *state.reuse.lock().unwrap_or_else(|error| error.into_inner()));
             #[cfg(windows)]
-            let result = if reuse.is_empty() {
-                state.source.lock().unwrap_or_else(|error| error.into_inner()).scan(state.root.as_deref())
-            } else {
-                state.scan_reusing(&reuse)
-            };
+            let (result, again) = state.scan_drives(&reuse, &excludes);
+            #[cfg(windows)]
+            for drive in state.unread.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+                marks.remove(drive);
+            }
             #[cfg(not(windows))]
             let result = std::fs::read_dir(&root)
                 .and_then(|_| walk(&root, &WalkOptions::default()).map(|(index, _)| index));
@@ -1695,6 +1840,7 @@ impl FolderIndex {
                 snapshot.scan = current.scan.wrapping_add(1);
                 *current = Arc::new(snapshot);
                 state.scanning.store(false, Ordering::SeqCst);
+                *state.drives_read.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 // The drives read again follow their journals from where the scan started; the kept ones from where
                 // their watch is. Saved at the next chance.
                 #[cfg(windows)]
@@ -1713,6 +1859,11 @@ impl FolderIndex {
             }
             if state.scan_again.load(Ordering::SeqCst) {
                 state.rescan();
+            } else {
+                #[cfg(windows)]
+                if again {
+                    state.scan_later();
+                }
             }
         });
         Response::Done
@@ -1769,30 +1920,70 @@ fn normalized(path: &str) -> String {
     path.replace('\\', "/").trim_end_matches('/').to_lowercase()
 }
 
-/// Fast reindexing: the drives `roots`, each kept from `previous` when `reuse` names it (its tree, as it is there) or
-/// else `read`; a drive that turns the reader away is left out, as a full scan does.
+/// Whether `path` is `root` or inside it.
+fn is_below(path: &[u8], root: &[u8]) -> bool {
+    let root = root.strip_suffix(b"/").unwrap_or(root);
+    path.starts_with(root) && matches!(path.get(root.len()), None | Some(b'/'))
+}
+
+/// How long to wait before a scan that failed is tried again, the `tries`th time in a row.
+#[cfg(windows)]
+fn retry_after(tries: u32) -> Duration {
+    Duration::from_secs(30 << tries.min(6))
+}
+
+/// The drive Windows is on first, as it holds most of what is searched for, then the others by letter.
+#[cfg(windows)]
+fn system_drive_first(mut roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    let system = std::env::var("SystemDrive").unwrap_or_default().to_lowercase();
+    roots.sort_by_key(|root| normalized(&root.to_string_lossy()) != system);
+    roots
+}
+
+/// The drives `roots`, each kept from `previous` when `reuse` names it (its tree, as it is there) or else `read`; one
+/// that cannot be read keeps what `previous` has of it and is named with the reason, unless it turns the reader away.
+/// `step` is told after each drive how many are done and what there is of them.
 #[cfg(windows)]
 fn keep_or_read<P>(
-    previous: &Index,
+    previous: Option<&Index>,
     roots: &[PathBuf],
     reuse: &std::collections::BTreeMap<String, P>,
     read: &mut dyn FnMut(&Path) -> io::Result<Index>,
-) -> io::Result<Index> {
-    let mut parts = Vec::new();
-    for root in roots {
-        if let Some(drive) = crate::usn::drive_of_root(root).filter(|drive| reuse.contains_key(drive)) {
-            parts.push(previous.without(&|id| {
-                previous.parent(id).is_none() && normalized(&previous.path_lossy(id)) != drive
-            }));
-            continue;
+    step: &mut dyn FnMut(usize, &[Index]),
+) -> (Vec<Index>, Vec<(PathBuf, io::Error)>) {
+    let kept = |root: &Path| {
+        let (previous, drive) = (previous?, normalized(&root.to_string_lossy()));
+        let has = |id: &u32| normalized(&previous.path_lossy(*id)) == drive;
+        previous.live_roots().iter().any(has).then(|| {
+            previous
+                .without(&|id| previous.parent(id).is_none() && normalized(&previous.path_lossy(id)) != drive)
+        })
+    };
+    let (mut parts, mut failed) = (Vec::new(), Vec::new());
+    for (done, root) in roots.iter().enumerate() {
+        let reused = crate::usn::drive_of_root(root).filter(|drive| reuse.contains_key(drive));
+        if let Some(part) = reused.and_then(|_| kept(root)) {
+            parts.push(part);
+        } else {
+            match read(root) {
+                Ok(index) => parts.push(index),
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
+                Err(error) => {
+                    parts.extend(kept(root));
+                    failed.push((root.clone(), error));
+                }
+            }
         }
-        match read(root) {
-            Ok(index) => parts.push(index),
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
-            Err(error) => return Err(error),
-        }
+        step(done + 1, &parts);
     }
-    crate::windows_index::combine(parts)
+    (parts, failed)
+}
+
+/// The text of `everywhered.conf`, without the byte order mark some editors (and the installer of 1.0.0) put first.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn config_text_of(path: &Path) -> io::Result<String> {
+    let text = std::fs::read_to_string(path)?;
+    Ok(text.strip_prefix('\u{feff}').map(str::to_owned).unwrap_or(text))
 }
 
 /// The text of a small file `savefile` wrote; none when it is damaged.
@@ -3100,7 +3291,19 @@ fn serve(state: &Arc<FolderIndex>, mut input: impl Read, mut output: impl Write 
                     session.answer(state, request)
                 })
             }
-            Some(request) => session.answer(state, request),
+            Some(request) => {
+                // While the first scan reads the drives, a client that asked for progress is told so with each look at the
+                // status, as the Linux service tells it.
+                if request == Request::Status
+                    && session.stop.progress.load(Ordering::Acquire)
+                    && let Some((done, total)) = *state.drives_read.lock().unwrap_or_else(|e| e.into_inner())
+                {
+                    let frame =
+                        Response::Progress { done: done as u64, total: total as u64, phase: PHASE_READING };
+                    write_frame(&mut output, &frame.encode())?;
+                }
+                session.answer(state, request)
+            }
             None => Response::Error("invalid request".into()),
         };
         write_frame(&mut output, &response.encode())?;
@@ -3162,11 +3365,10 @@ pub(crate) fn run(mode: &str, mut args: impl Iterator<Item = std::ffi::OsString>
         "--administrator" => (Source::Administrator, "administrator"),
         "--service-client" => (Source::Service, "service"),
         "--helper-client" => (
-            Source::Helper {
-                name: args.next().and_then(|name| name.into_string().ok()).ok_or_else(invalid)?,
-                pid: args.next().and_then(|pid| pid.to_str()?.parse().ok()).ok_or_else(invalid)?,
-                connection: None,
-            },
+            Source::Helper(Arc::new(crate::windows_index::Helper::new(
+                args.next().and_then(|name| name.into_string().ok()).ok_or_else(invalid)?,
+                args.next().and_then(|pid| pid.to_str()?.parse().ok()).ok_or_else(invalid)?,
+            ))),
             "helper",
         ),
         _ => return Err(invalid()),
@@ -3176,6 +3378,12 @@ pub(crate) fn run(mode: &str, mut args: impl Iterator<Item = std::ffi::OsString>
         return Err(invalid());
     }
 
+    if matches!(source, Source::Folder | Source::Administrator)
+        && everywhere_sys::process_is_elevated().unwrap_or(false)
+    {
+        // The drives are read from their file tables: what changed in a folder closed to administrators is looked up too.
+        let _ = everywhere_sys::enable_backup_privilege();
+    }
     let pipe = if matches!(source, Source::Administrator) {
         LocalPipe::elevated(&name)?
     } else {
@@ -3187,7 +3395,7 @@ pub(crate) fn run(mode: &str, mut args: impl Iterator<Item = std::ffi::OsString>
     // Options > Indexes: where the database is kept and what the journal keeps; read once, at the start.
     let store = config
         .as_deref()
-        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|path| config_text_of(path).ok())
         .map(|text| {
             local::StoreConfig::parse(&text).unwrap_or_else(|why| {
                 eprintln!("everywhered.conf: {why}; the database settings are the defaults");
@@ -3374,7 +3582,7 @@ pub(crate) fn run(mode: &str, mut args: impl Iterator<Item = std::ffi::OsString>
         });
     }
     // The HTTP page and the ETP server run while the window does, as Everything's do.
-    if let Some(text) = config.and_then(|path| std::fs::read_to_string(path).ok()) {
+    if let Some(text) = config.and_then(|path| config_text_of(&path).ok()) {
         for problem in start_servers(&state, &text) {
             eprintln!("everywhered: {problem}");
         }
@@ -5628,7 +5836,10 @@ f: network
             crate::windows_index::Source::Folder,
             crate::windows_index::Source::Administrator,
             crate::windows_index::Source::Service,
-            crate::windows_index::Source::Helper { name: "test".into(), pid: 1, connection: None },
+            crate::windows_index::Source::Helper(Arc::new(crate::windows_index::Helper::new(
+                "test".into(),
+                1,
+            ))),
         ];
         for source in modes {
             let state = FolderIndex::new(Some(root.clone()), source, None, None);
@@ -6480,6 +6691,142 @@ f: network
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// An index of the drive `X:` with a file of each name in its root.
+    #[cfg(windows)]
+    fn drive_with(letter: &str, files: &[&str]) -> Index {
+        use everywhere_core::{FLAG_DIR, IndexBuilder, NO_PARENT};
+        let mut b = IndexBuilder::new();
+        let root = b.push(format!("{letter}:/").as_bytes(), NO_PARENT, 0, 0, FLAG_DIR).unwrap();
+        for file in files {
+            b.push(file.as_bytes(), root, 1, 0, 0).unwrap();
+        }
+        b.build()
+    }
+
+    #[cfg(windows)]
+    fn paths_in(index: &Index) -> Vec<String> {
+        let mut paths: Vec<String> = (0..index.len() as u32)
+            .filter(|&id| !index.is_deleted(id))
+            .map(|id| index.path_lossy(id))
+            .collect();
+        paths.sort();
+        paths
+    }
+
+    /// 1.0.1: a drive that fails or is too large does not take the others with it, and keeps what was known of it; how
+    /// far the scan is is told after each drive.
+    #[cfg(windows)]
+    #[test]
+    fn a_drive_that_cannot_be_read_does_not_take_the_others_with_it() {
+        let roots: Vec<PathBuf> = ["C:\\", "D:\\", "E:\\", "F:\\"].map(PathBuf::from).into();
+        let scan = |previous: Option<&Index>| {
+            let mut told = Vec::new();
+            let (parts, failed) = keep_or_read::<()>(
+                previous,
+                &roots,
+                &std::collections::BTreeMap::new(),
+                &mut |root| match &*root.to_string_lossy() {
+                    "C:\\" => Ok(drive_with("C", &["c.txt"])),
+                    "D:\\" => Err(io::Error::other("the drive does not answer")),
+                    "E:\\" => Err(io::Error::other(crate::windows_index::TOO_LARGE)),
+                    _ => Ok(drive_with("F", &["f.txt"])),
+                },
+                &mut |done, parts| told.push((done, parts.len())),
+            );
+            let failed: Vec<String> = failed.iter().map(|(root, _)| root.display().to_string()).collect();
+            (paths_in(&crate::windows_index::combine(parts).unwrap()), failed, told)
+        };
+        let (paths, failed, told) = scan(None);
+        assert_eq!(paths, ["C:/", "C:/c.txt", "F:/", "F:/f.txt"]);
+        assert_eq!(failed, ["D:\\", "E:\\"]);
+        assert_eq!(told, [(1, 1), (2, 1), (3, 1), (4, 2)]);
+        let (paths, failed, _) = scan(Some(&drive_with("D", &["known.txt"])));
+        assert_eq!(paths, ["C:/", "C:/c.txt", "D:/", "D:/known.txt", "F:/", "F:/f.txt"]);
+        assert_eq!(failed.len(), 2, "it is still to be read");
+        assert!(retry_after(0) <= Duration::from_secs(30) && retry_after(50) <= Duration::from_secs(3600));
+    }
+
+    /// 1.0.1: while the first scan goes on, the drives read so far are searched, with what changed on them, and a window
+    /// that asks for progress is told how many drives are read; nothing of it is saved as if it were the whole.
+    #[cfg(windows)]
+    #[test]
+    fn the_first_scan_serves_the_drives_it_has_read() {
+        let folder = std::env::temp_dir().join(format!("everywhere-so-far-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let cache = folder.join("index.db");
+        let state = FolderIndex::new(None, crate::windows_index::Source::Folder, Some(cache.clone()), None);
+        state.scanning.store(true, Ordering::Release);
+        *state.drives_read.lock().unwrap() = Some((1, 3));
+        let added = |path: &str| Change::Upsert {
+            path: path.into(),
+            size: 1,
+            mtime: 0,
+            flags: 0,
+            perm: everywhere_core::Perm::OPEN,
+            stamps: everywhere_core::Stamps::default(),
+        };
+        state.apply_live(vec![
+            added("C:/new.txt"),
+            added("D:/later.txt"),
+            Change::Remove { path: "C:/gone.txt".into() },
+        ]);
+        state.serve_so_far(&[drive_with("C", &["c.txt", "gone.txt"])], &Excludes::default());
+        let current = || Arc::clone(&state.current.read().unwrap());
+        let first = current();
+        assert_eq!(paths_in(first.index.as_ref().unwrap()), ["C:/", "C:/c.txt", "C:/new.txt"]);
+        // One on a drive that is not read yet waits, and is not taken for a new file.
+        let journaled = state.journal.lock().unwrap().entries.len();
+        state.apply_live(vec![added("D:/known-later.txt")]);
+        assert_eq!(state.journal.lock().unwrap().entries.len(), journaled);
+        state.serve_so_far(
+            &[drive_with("C", &["c.txt", "gone.txt"]), drive_with("D", &["d.txt"])],
+            &Excludes::default(),
+        );
+        let second = current();
+        assert_eq!(
+            paths_in(second.index.as_ref().unwrap()),
+            ["C:/", "C:/c.txt", "C:/new.txt", "D:/", "D:/d.txt", "D:/known-later.txt", "D:/later.txt"]
+        );
+        assert!(second.version != first.version && second.scan != first.scan);
+        state.save_index();
+        assert!(!cache.exists(), "a part is not saved for the whole");
+        let ask = |progress: bool| {
+            let mut input = Vec::new();
+            if progress {
+                write_frame(&mut input, &Request::Progress { name: 0 }.encode()).unwrap();
+            }
+            write_frame(&mut input, &Request::Status.encode()).unwrap();
+            let mut output = Vec::new();
+            serve(&state, input.as_slice(), &mut output).unwrap();
+            let (mut frames, mut bytes) = (Vec::new(), output.as_slice());
+            while let Some(frame) = read_frame(&mut bytes, MAX_RESPONSE).unwrap() {
+                frames.push(Response::decode(&frame).unwrap());
+            }
+            frames
+        };
+        let told = |frames: &[Response]| {
+            frames.contains(&Response::Progress { done: 1, total: 3, phase: PHASE_READING })
+        };
+        assert!(told(&ask(true)) && matches!(ask(true).last(), Some(Response::Status { entries: 7, .. })));
+        assert!(!told(&ask(false)), "only one that asked");
+        *state.drives_read.lock().unwrap() = None;
+        assert!(!told(&ask(true)), "and not once all are read");
+        drop(state);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// 1.0.1: the installer of 1.0.0 put a byte order mark before the first line of everywhered.conf.
+    #[test]
+    fn a_byte_order_mark_in_the_config_file_is_skipped() {
+        let file = std::env::temp_dir().join(format!("everywhere-mark-{}.conf", std::process::id()));
+        for mark in ["", "\u{feff}"] {
+            std::fs::write(&file, format!("{mark}auto-include-fixed = fat\r\n")).unwrap();
+            let store = local::StoreConfig::parse(&config_text_of(&file).unwrap()).unwrap();
+            assert_eq!(store.auto_fixed, ["fat"]);
+        }
+        std::fs::remove_file(&file).unwrap();
+    }
+
     /// Fast reindexing: a drive whose settings did not change keeps its part of the last index, the others are read
     /// again; the settings it depends on leave out folders, file lists, properties and the like.
     #[cfg(windows)]
@@ -6496,15 +6843,22 @@ f: network
         let previous = b.build();
         let reuse: std::collections::BTreeMap<String, ()> = [("c:".to_owned(), ())].into();
         let mut read = Vec::new();
-        let index =
-            keep_or_read(&previous, &[PathBuf::from("C:\\"), PathBuf::from("D:\\")], &reuse, &mut |root| {
+        let roots = [PathBuf::from("C:\\"), PathBuf::from("D:\\")];
+        let (parts, failed) = keep_or_read(
+            Some(&previous),
+            &roots,
+            &reuse,
+            &mut |root| {
                 read.push(root.to_path_buf());
                 let mut b = IndexBuilder::new();
                 let d = b.push(b"D:", NO_PARENT, 0, 0, FLAG_DIR).unwrap();
                 b.push(b"fresh.txt", d, 1, 0, 0).unwrap();
                 Ok(b.build())
-            })
-            .unwrap();
+            },
+            &mut |_, _| {},
+        );
+        assert!(failed.is_empty());
+        let index = crate::windows_index::combine(parts).unwrap();
         assert_eq!(read, [PathBuf::from("D:\\")], "only the changed drive is read");
         let mut names: Vec<String> =
             (0..index.len() as u32).map(|id| index.path_lossy(id).replace('\\', "/")).collect();

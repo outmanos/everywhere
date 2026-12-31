@@ -167,6 +167,37 @@ begin
     (CompareText(ImagePath, ServiceCommandLine) = 0);
 end;
 
+// What the program does for the installer and the uninstaller (crates/everywhered/src/main.rs); -1 when it cannot run.
+// The installer uses the new one, unpacked, since the one that is installed may not know it yet.
+function RunHelper(Args: String): Integer;
+var
+  Helper: String;
+begin
+  if IsUninstaller then
+    Helper := ExpandConstant('{app}\everywhered.exe')
+  else
+  begin
+    Helper := ExpandConstant('{tmp}\everywhered.exe');
+    if not FileExists(Helper) then
+      ExtractTemporaryFile('everywhered.exe');
+  end;
+  if not Exec(Helper, Args, ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Result) then
+    Result := -1;
+  Log('everywhered.exe ' + Args + ': ' + IntToStr(Result));
+end;
+
+function WindowRuns(Folder: String): Boolean;
+begin
+  Result := RunHelper('--window-runs "' + RemoveBackslashUnlessRoot(Folder) + '"') = 10;
+end;
+
+// Ends what runs from the folder, windows of other accounts too; a service that runs goes on, one that was told to stop
+// is waited for.
+function ClosePrograms(Folder: String): Boolean;
+begin
+  Result := RunHelper('--close-programs "' + RemoveBackslashUnlessRoot(Folder) + '"') = 0;
+end;
+
 function RunServiceCommand(Args: String): Integer;
 begin
   if not Exec(ExpandConstant('{sys}\sc.exe'), Args, ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Result) then
@@ -223,6 +254,9 @@ var
   Problem: String;
 begin
   Result := True;
+  if (CurPageID = wpReady) and not WizardSilent and WindowRuns(WizardDirValue) then
+    Result := TaskDialogMsgBox('Everywhere is running', 'Close it and continue installing?', mbConfirmation,
+      MB_OKCANCEL, ['&Close and continue'], 0) = IDOK;
   if CurPageID <> IndexingPage.ID then Exit;
   Problem := ModeProblem;
   if Problem <> '' then
@@ -238,11 +272,28 @@ var
 begin
   LoadPreviousMode;
   Result := ModeProblem;
-  if (Result <> '') or not IsAdminInstallMode or not OwnsService or
+  if Result <> '' then
+    Exit;
+  if not ClosePrograms(WizardDirValue) then
+  begin
+    Result := 'Everywhere is running and could not be closed. Close it, then try again.';
+    Exit;
+  end;
+  if not IsAdminInstallMode or
     (CompareText(RemoveBackslashUnlessRoot(WizardDirValue), ExpandConstant(ServiceDir)) <> 0) then Exit;
-  Code := RunServiceCommand('stop ' + ServiceName);
-  if (Code <> 0) and (Code <> 1062) then
-    Result := 'Could not stop the Everywhere Service (error ' + IntToStr(Code) + ').';
+  if OwnsService then
+  begin
+    Code := RunServiceCommand('stop ' + ServiceName);
+    // 1060: it was removed while it ran, and is gone by now. 1062: it does not run.
+    if (Code <> 0) and (Code <> 1060) and (Code <> 1062) then
+    begin
+      Result := 'Could not stop the Everywhere Service (error ' + IntToStr(Code) + ').';
+      Exit;
+    end;
+  end;
+  // The stop is only asked for: its program can be replaced once it has ended.
+  if not ClosePrograms(WizardDirValue) then
+    Result := 'The Everywhere Service does not stop. Restart Windows, then try again.';
 end;
 
 procedure ConfigureService;
@@ -260,6 +311,13 @@ begin
         RaiseException('Could not remove the Everywhere Service (error ' + IntToStr(Code) + ').');
     end;
     Exit;
+  end;
+  // One that was removed while it ran keeps its name until it is gone.
+  Code := 0;
+  while OwnsService and RegValueExists(HKLM, ServiceKey, 'DeleteFlag') and (Code < 40) do
+  begin
+    Sleep(250);
+    Code := Code + 1;
   end;
   if not OwnsService then
     Registered := RunAdminCommand('create ' + ServiceName + ' binPath= "' +
@@ -282,41 +340,51 @@ begin
 end;
 
 // "Automatically index FAT volumes": `fat` joins the auto-include-fixed line of the backend's config file (as
-// -enable-auto-index-fat-volumes does for fixed volumes), keeping the kinds already there.
+// -enable-auto-index-fat-volumes does for fixed volumes), keeping the kinds already there. The file is UTF-8 without a
+// byte order mark; the rest of it is written back byte for byte.
 procedure IncludeFixedFat;
 var
-  Path, Line, Kinds: String;
-  Lines: TArrayOfString;
-  I, Found: Integer;
+  Path: String;
+  Text, Line, Done: AnsiString;
+  Cut: Integer;
+  Found: Boolean;
 begin
   Path := AddBackslash(GetEnv('LOCALAPPDATA')) + 'Everywhere\everywhered.conf';
   ForceDirectories(ExtractFileDir(Path));
-  if not LoadStringsFromFile(Path, Lines) then
-    SetArrayLength(Lines, 0);
-  Found := -1;
-  for I := 0 to GetArrayLength(Lines) - 1 do
+  if not LoadStringFromFile(Path, Text) then
+    Text := '';
+  // The installer of 1.0.0 wrote one.
+  if Copy(Text, 1, 3) = #$EF#$BB#$BF then
+    Delete(Text, 1, 3);
+  Found := False;
+  Done := '';
+  while Length(Text) > 0 do
   begin
-    Line := Trim(Lines[I]);
-    if (Pos('auto-include-fixed', Line) = 1) and (Pos('=', Line) > 0) then
-      Found := I;
+    Cut := Pos(#10, Text);
+    if Cut = 0 then
+      Cut := Length(Text);
+    Line := Copy(Text, 1, Cut);
+    Delete(Text, 1, Cut);
+    if (Pos('auto-include-fixed', Trim(Line)) = 1) and (Pos('=', Line) > 0) then
+    begin
+      Found := True;
+      if Pos('fat', Lowercase(Line)) = 0 then
+      begin
+        if Trim(Copy(Line, Pos('=', Line) + 1, Length(Line))) = '' then
+          Line := 'auto-include-fixed = fat' + #13#10
+        else
+          Line := TrimRight(Line) + ', fat' + #13#10;
+      end;
+    end;
+    Done := Done + Line;
   end;
-  if Found >= 0 then
+  if not Found then
   begin
-    Kinds := Trim(Copy(Trim(Lines[Found]), Pos('=', Trim(Lines[Found])) + 1, MaxInt));
-    if Pos('fat', Lowercase(Kinds)) > 0 then
-      Exit;
-    if Kinds = '' then
-      Kinds := 'fat'
-    else
-      Kinds := Kinds + ', fat';
-    Lines[Found] := 'auto-include-fixed = ' + Kinds;
-  end
-  else
-  begin
-    SetArrayLength(Lines, GetArrayLength(Lines) + 1);
-    Lines[GetArrayLength(Lines) - 1] := 'auto-include-fixed = fat';
+    if (Done <> '') and (Copy(Done, Length(Done), 1) <> #10) then
+      Done := Done + #13#10;
+    Done := Done + 'auto-include-fixed = fat' + #13#10;
   end;
-  if not SaveStringsToUTF8File(Path, Lines, False) then
+  if not SaveStringToFile(Path, Done, False) then
     RaiseException('Could not turn on indexing of FAT volumes in ' + Path + '.');
 end;
 
@@ -369,12 +437,129 @@ begin
     RaiseException('Could not select the Windows profile folder for settings.');
 end;
 
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+// Where the user's settings and data are: beside the program when its settings are kept there. Empty when they are of
+// another account than the one that uninstalls (an administrator's), whose folders are not the user's.
+function DataFolders: TArrayOfString;
 begin
-  if (CurUninstallStep = usUninstall) and IsAdminInstallMode and OwnsService and
+  if FileExists(ExpandConstant('{app}\portable-settings')) then
+  begin
+    SetArrayLength(Result, 1);
+    Result[0] := ExpandConstant('{app}\Everywhere');
+  end
+  else if (GetEnv('APPDATA') <> '') and (GetEnv('LOCALAPPDATA') <> '') and (RunHelper('--desktop-user') = 10) then
+  begin
+    SetArrayLength(Result, 2);
+    Result[0] := AddBackslash(GetEnv('APPDATA')) + 'Everywhere';
+    Result[1] := AddBackslash(GetEnv('LOCALAPPDATA')) + 'Everywhere';
+  end;
+end;
+
+// The folder the user chose for the index (`database-location`), empty without one.
+function DatabaseLocation(Folders: TArrayOfString): String;
+var
+  Lines: TArrayOfString;
+  Index: Integer;
+begin
+  Result := '';
+  if (GetArrayLength(Folders) > 0) and
+    LoadStringsFromFile(AddBackslash(Folders[GetArrayLength(Folders) - 1]) + 'everywhered.conf', Lines) then
+    for Index := 0 to GetArrayLength(Lines) - 1 do
+      if (Pos('database-location', Trim(Lines[Index])) = 1) and (Pos('=', Lines[Index]) > 0) then
+        Result := Trim(Copy(Lines[Index], Pos('=', Lines[Index]) + 1, Length(Lines[Index])));
+end;
+
+var
+  Folders: TArrayOfString;
+  RemoveData: Boolean;
+
+// Everything is asked before anything is changed: Cancel leaves it all as it was.
+procedure AskBeforeUninstalling;
+var
+  Text, Location: String;
+  Index: Integer;
+begin
+  Folders := DataFolders;
+  // Without a window nothing is asked, and the data stays unless this switch is given.
+  RemoveData := UninstallSilent and (ExpandConstant('{param:REMOVEDATA|0}') = '1');
+  if UninstallSilent then
+    Exit;
+  if WindowRuns(ExpandConstant('{app}')) and
+    (TaskDialogMsgBox('Everywhere is running', 'Close it and continue uninstalling?', mbConfirmation,
+      MB_OKCANCEL, ['&Close and continue'], 0) <> IDOK) then
+    Abort;
+  if GetArrayLength(Folders) = 0 then
+  begin
+    if TaskDialogMsgBox('Settings and data are kept', 'You uninstall as another account than the one that is signed in. ' +
+      'The settings and data of Everywhere stay in the Everywhere folders of each user''s %APPDATA% and %LOCALAPPDATA%.',
+      mbInformation, MB_OKCANCEL, ['&Continue'], 0) <> IDOK then
+      Abort;
+    Exit;
+  end;
+  Text := 'These are the settings, bookmarks, filters, search and run history, and the index, in:' + #13#10;
+  for Index := 0 to GetArrayLength(Folders) - 1 do
+    Text := Text + #13#10 + Folders[Index];
+  Location := DatabaseLocation(Folders);
+  if Location <> '' then
+    Text := Text + #13#10#13#10 + 'The index is in a folder you chose and stays in any case: ' + Location;
+  if IsAdminInstallMode then
+    Text := Text + #13#10#13#10 + 'Settings and data of other accounts are never removed.';
+  case TaskDialogMsgBox('Keep your Everywhere settings and data?', Text, mbConfirmation,
+    MB_YESNOCANCEL, ['&Keep', '&Remove'], 0) of
+    IDYES: RemoveData := False;
+    IDNO: RemoveData := True;
+  else
+    Abort;
+  end;
+end;
+
+// Folders that were there before Setup ran, as after an uninstallation that was cut short, are not in its log: the empty
+// ones go too.
+procedure RemoveEmptyFolders;
+var
+  Found: TFindRec;
+  Folder: String;
+begin
+  Folder := AddBackslash(ExpandConstant('{app}'));
+  // Windows makes these beside settings that are kept in the installation folder.
+  RemoveDir(Folder + 'Microsoft\Windows\Caches');
+  RemoveDir(Folder + 'Microsoft\Windows');
+  if FindFirst(Folder + '*', Found) then
+  try
+    repeat
+      if (Found.Name <> '.') and (Found.Name <> '..') and (Found.Attributes and $410 = $10) then
+        RemoveDir(Folder + Found.Name);
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+  RemoveDir(ExpandConstant('{app}'));
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Index: Integer;
+  Closed: Boolean;
+begin
+  if CurUninstallStep = usPostUninstall then
+    RemoveEmptyFolders;
+  if CurUninstallStep = usAppMutexCheck then
+    AskBeforeUninstalling;
+  if CurUninstallStep <> usUninstall then
+    Exit;
+  Closed := ClosePrograms(ExpandConstant('{app}'));
+  if IsAdminInstallMode and OwnsService and
     (CompareText(ExpandConstant('{app}'), ExpandConstant(ServiceDir)) = 0) then
   begin
     RunServiceCommand('stop ' + ServiceName);
     RunServiceCommand('delete ' + ServiceName);
+    // The stop is only asked for: the program goes once it has ended.
+    Closed := ClosePrograms(ExpandConstant('{app}')) and Closed;
   end;
+  if not Closed then
+    SuppressibleMsgBox('Everywhere could not be closed. Some of its files stay in ' + ExpandConstant('{app}') +
+      ' until you remove them.', mbError, MB_OK, IDOK);
+  if RemoveData then
+    for Index := 0 to GetArrayLength(Folders) - 1 do
+      if RunHelper('--remove-data "' + Folders[Index] + '"') <> 0 then
+        SuppressibleMsgBox('Could not remove all of ' + Folders[Index] + '.', mbError, MB_OK, IDOK);
 end;

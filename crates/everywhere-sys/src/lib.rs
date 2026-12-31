@@ -124,7 +124,8 @@ pub use linux::*;
 mod windows_pipe;
 #[cfg(windows)]
 pub use windows_pipe::{
-    LocalPipe, as_pipe_client, open_index_broker, process_is_elevated, set_pipe_nonblocking,
+    LocalPipe, as_pipe_client, open_index_broker, pipe_client_is_here, pipe_is_closed, process_is_elevated,
+    set_pipe_nonblocking,
 };
 #[cfg(windows)]
 mod windows_index;
@@ -140,6 +141,10 @@ pub use windows_file::{
     FileInfo, account_name, file_info, file_owner_sid, hard_link_paths, running_program_paths,
     shell_type_name, stream_names,
 };
+#[cfg(windows)]
+mod windows_close;
+#[cfg(windows)]
+pub use windows_close::{close_programs_in, runs_as_desktop_user, window_runs_from};
 #[cfg(windows)]
 mod windows_shell;
 #[cfg(windows)]
@@ -164,7 +169,7 @@ mod windows_usn;
 #[cfg(windows)]
 pub use windows_usn::{
     USN_CLOSE, USN_DATA_CHANGE, USN_FILE_CREATE, USN_FILE_DELETE, USN_RENAME_NEW_NAME, USN_RENAME_OLD_NAME,
-    UsnJournal, UsnRecord, usn_create, usn_delete, usn_path, usn_query, usn_read,
+    UsnJournal, UsnRecord, open_volume, usn_create, usn_delete, usn_path, usn_query, usn_read,
 };
 #[cfg(windows)]
 mod windows_watch;

@@ -240,6 +240,11 @@ jobs:
           cp target/gui/release/everywhere.exe stage/ 2>/dev/null || cp target/gui/everywhere.exe stage/
           cp target/release/{es,everywhered}.exe stage/
           windeployqt --release --no-translations --no-opengl-sw stage/everywhere.exe
+          # Nothing may need the runtime of Microsoft's compiler: a fresh Windows does not have it (.cargo/config.toml).
+          for exe in stage/*.exe; do
+            needs=$(objdump -p "$exe" | grep "DLL Name") || { echo "$exe: its imports cannot be read"; exit 1; }
+            if grep -iE "vcruntime|msvcp|ucrtbased" <<< "$needs"; then echo "$exe needs a runtime Windows may not have"; exit 1; fi
+          done
           # The interface languages (AI-drafted, decision 0009), beside the program where the window looks first.
           python -X utf8 gui/translations/build_catalogs.py --output target/catalogs --lrelease lrelease
           mkdir -p stage/translations && cp target/catalogs/*.qm stage/translations/

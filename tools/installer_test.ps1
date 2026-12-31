@@ -11,7 +11,9 @@
 # service from a copy as Options does, and uninstalls. It never touches a service it did not create, and refuses to
 # run when Everywhere is installed or its shortcuts exist, so nothing of the machine's own is replaced or removed.
 param(
-    [string]$Stage = (Join-Path $PSScriptRoot '..\target\stage-dev')
+    [string]$Stage = (Join-Path $PSScriptRoot '..\target\stage-dev'),
+    # Another installer script beside everywhere.iss, to see that a check fails with an older one.
+    [string]$Script = 'everywhere.iss'
 )
 # Not Stop: in Windows PowerShell a native program's error output (es before the backend is up) would end the script.
 $ErrorActionPreference = 'Continue'
@@ -102,6 +104,12 @@ function Stop-Backends {
     $script:backends = @()
 }
 
+# Until a window started with -instance answers a second start. One that runs as administrator answers none: it gets time.
+function Wait-Window {
+    if ($elevated) { Start-Sleep -Seconds 4; return $true }
+    return Wait-Until { [bool]([IO.Directory]::GetFiles('\\.\pipe\') -match "installer-test-$PID") } 20
+}
+
 # The names es prints for a search inside the test tree, once the backend answers.
 function Find-Names([string]$es, [string]$pipe, [string]$text, [string]$folder = $tree) {
     $script:found = @()
@@ -127,7 +135,7 @@ function Get-LinkTarget([string]$path) {
 try {
     # The installer is built from the staged app.
     $out = Join-Path $work 'out'
-    & $iscc /Q "/DStageDir=$Stage" /DAppVersion=0.0.0 "/DOutputDir=$out" (Join-Path $repo 'packaging\windows\everywhere.iss') | Out-Null
+    & $iscc /Q "/DStageDir=$Stage" /DAppVersion=0.0.0 "/DOutputDir=$out" (Join-Path $repo "packaging\windows\$Script") | Out-Null
     $setup = Join-Path $out 'Everywhere-Setup-0.0.0.exe'
     Check (Test-Path $setup) 'the installer is built from the staged program'
     if (-not (Test-Path $setup)) { throw 'no installer' }
@@ -146,7 +154,9 @@ try {
     $localData = Join-Path $work 'localappdata'
     New-Item -ItemType Directory -Force (Join-Path $localData 'Everywhere') | Out-Null
     $backendConfig = Join-Path $localData 'Everywhere\everywhered.conf'
-    Set-Content -Path $backendConfig -Value "# kept`r`nauto-include-fixed = refs" -Encoding ascii
+    # With the byte order mark that the installer of 1.0.0 wrote, and a name outside ASCII.
+    $folderName = 'D:\' + [char]0xE9 + [char]0x65E5
+    [IO.File]::WriteAllText($backendConfig, "# kept`r`nauto-include-fixed = refs`r`n# $folderName`r`n", (New-Object Text.UTF8Encoding $true))
     $savedLocalData = $env:LOCALAPPDATA
     $env:LOCALAPPDATA = $localData
     $env:EVERYWHERE_TEST_REGISTRY_ROOT = $registryRoot
@@ -163,6 +173,9 @@ try {
     $comment = @(Get-Content $backendConfig | Where-Object { $_ -eq '# kept' })
     if ($fixed.Count -ne 1 -or $fixed[0] -notmatch '=\s*refs,\s*fat\s*$') { Note "backend config: $((Get-Content $backendConfig) -join ' | ')" }
     Check ($fixed.Count -eq 1 -and $fixed[0] -match '=\s*refs,\s*fat\s*$' -and $comment.Count -eq 1) 'the installer option "Automatically index FAT volumes" adds fat to the volumes indexed automatically, keeping the rest'
+    $first = [IO.File]::ReadAllBytes($backendConfig)[0]
+    $kept = [IO.File]::ReadAllText($backendConfig, (New-Object Text.UTF8Encoding $false)).Contains($folderName)
+    Check ($first -eq [byte][char]'#' -and $kept) 'the backend''s config file has no byte order mark after it, and its other lines are as they were'
     $run = (Get-ItemProperty "$testKey\Run" -Name Everywhere -ErrorAction SilentlyContinue).Everywhere
     Check ($run -and $run.Contains("$app\everywhere.exe")) 'the installer option "Start on system startup" adds Everywhere to the user''s startup'
     Check (Test-Path "$testKey\Classes\Directory\shell\Everywhere") 'the installer option "Show folder context menu item" adds the folder menu item'
@@ -281,6 +294,90 @@ try {
     Check (-not $left) 'the uninstaller takes out the startup entry, folder menu item, es: protocol and .efu association it added'
     Remove-Item $testKey -Recurse -Force -ErrorAction SilentlyContinue
 
+    # Installed over, and uninstalled, while the window runs in the tray (its settings and data in the test's own places).
+    $trayApp = Join-Path $work 'app tray'
+    $trayRoaming = Join-Path $work 'tray-roaming'
+    $trayLocal = Join-Path $work 'tray-local'
+    $elsewhere = Join-Path $work 'elsewhere'
+    New-Item -ItemType Directory -Force $trayRoaming, $trayLocal, $elsewhere | Out-Null
+    Set-Content (Join-Path $elsewhere 'kept.txt') 'x' -Encoding ascii
+    function Invoke-Setup([string[]]$more = @()) {
+        $p = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList (@('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
+            '/CURRENTUSER', "/DIR=`"$trayApp`"", '/INDEXINGMODE=manual', "/LOG=`"$work\setup-tray.log`"") + $more)
+        return $p.ExitCode
+    }
+    function Start-Tray {
+        $script:tray = Start-Process -FilePath "$trayApp\everywhere.exe" -ArgumentList '--startup', '-instance', "installer-test-$PID" -PassThru
+        $script:tray.Handle | Out-Null
+        $up = Wait-Until { @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($script:tray.Id) and Name='everywhered.exe'").Count -gt 0 } 20
+        # It has a window to ask once it answers a second start.
+        return $up -and (Wait-Window)
+    }
+    # The uninstaller's first process ends once the one it copied to a temporary folder has.
+    function Invoke-Uninstall([string[]]$more) {
+        Start-Process -FilePath "$trayApp\unins000.exe" -Wait -ArgumentList (@('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') + $more)
+        Wait-Until { -not (Test-Path $userKey) -and -not (Test-Path "$trayApp\unins000.exe") } 15 | Out-Null
+        if (Test-Path $trayApp) { Note "left: $((Get-ChildItem -Recurse -File $trayApp | Select-Object -First 5 -ExpandProperty Name) -join ', ')" }
+    }
+    $env:APPDATA = $trayRoaming
+    $env:LOCALAPPDATA = $trayLocal
+    try {
+        Invoke-Setup '/TASKS=fatvolumes' | Out-Null
+        $config = "$trayLocal\Everywhere\everywhered.conf"
+        $text = if (Test-Path $config) { [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($config)) } else { '' }
+        Check ($text -eq "auto-include-fixed = fat`r`n") 'a config file the installer makes has no byte order mark'
+        $started = Start-Tray
+        $code = Invoke-Setup @()
+        $closed = $script:tray.WaitForExit(1000)
+        Check ($started -and $code -eq 0 -and $closed) 'installing over a copy that runs in the tray closes it and finishes'
+        if (-not $closed) { Stop-Process -Id $script:tray.Id -Force }
+        # What an uninstallation that was cut short leaves: a window that runs, and no registration.
+        $started = Start-Tray
+        Remove-Item $userKey, "$trayApp\unins000.*" -Recurse -Force
+        $code = Invoke-Setup @()
+        Check ($started -and $code -eq 0 -and $script:tray.WaitForExit(1000) -and (Test-Path $userKey) -and (Test-Path "$trayApp\unins000.exe")) 'installing over what an unfinished uninstallation left works'
+        if (-not $script:tray.HasExited) { Stop-Process -Id $script:tray.Id -Force }
+        $started = Start-Tray
+        Invoke-Uninstall @()
+        $closed = $script:tray.WaitForExit(1000)
+        Check ($started -and $closed -and -not (Test-Path $trayApp) -and -not (Test-Path $userKey)) 'uninstalling while it runs in the tray closes it and leaves nothing in the program folder'
+        Check ($closed -and $script:tray.ExitCode -eq 0) 'and the window ended by itself, not by force'
+        if (-not $closed) { Stop-Process -Id $script:tray.Id -Force; Wait-Until { -not (Test-Path $userKey) } 10 | Out-Null }
+        Check ((Test-Path "$trayRoaming\Everywhere\Everywhere.ini") -and (Test-Path $config)) 'the settings and data stay when nothing is asked'
+        # Removed only when asked to, and nothing that a junction in them leads to.
+        Invoke-Setup @() | Out-Null
+        cmd /c mklink /J "$trayRoaming\Everywhere\link" "$elsewhere" | Out-Null
+        $started = Start-Tray
+        Invoke-Uninstall '/REMOVEDATA=1'
+        Check ($started -and -not (Test-Path "$trayRoaming\Everywhere") -and -not (Test-Path "$trayLocal\Everywhere") -and
+            (Test-Path $trayRoaming) -and (Test-Path $trayLocal)) 'the uninstaller removes the settings and data when asked to, and nothing above them'
+        Check (Test-Path "$elsewhere\kept.txt") 'what a junction in the settings folder leads to survives'
+        if (-not $script:tray.HasExited) { Stop-Process -Id $script:tray.Id -Force }
+        # Settings kept in the installation folder.
+        foreach ($remove in $false, $true) {
+            New-Item -ItemType Directory -Force "$trayRoaming\Everywhere" | Out-Null
+            Set-Content "$trayRoaming\Everywhere\Everywhere.ini" 'x' -Encoding ascii
+            Invoke-Setup @() | Out-Null
+            Set-Content "$trayApp\portable-settings" '1' -Encoding ascii
+            $started = Start-Tray
+            $made = Wait-Until { Test-Path "$trayApp\Everywhere\Everywhere.ini" } 10
+            $more = @('/NOCANCEL', '/REMOVEDATA=1') | Select-Object -First (1 + [int]$remove)
+            Invoke-Uninstall $more
+            if (-not $script:tray.HasExited) { Stop-Process -Id $script:tray.Id -Force }
+            $others = Test-Path "$trayRoaming\Everywhere\Everywhere.ini"
+            if ($remove) {
+                Check ($started -and $made -and $others -and -not (Test-Path $trayApp)) 'settings kept in the installation folder are removed when asked to, and no others'
+            } else {
+                $names = @(Get-ChildItem $trayApp -ErrorAction SilentlyContinue | ForEach-Object { $_.Name })
+                Check ($started -and $made -and $others -and "$names" -eq 'Everywhere' -and (Test-Path "$trayApp\Everywhere\Everywhere.ini")) 'settings kept in the installation folder stay when nothing is asked'
+            }
+        }
+    } finally {
+        $env:APPDATA = $savedAppData
+        $env:LOCALAPPDATA = $savedLocalData
+        if ($script:tray -and -not $script:tray.HasExited) { Stop-Process -Id $script:tray.Id -Force }
+    }
+
     # A user command that fails is reported, as Everything's installer reports "Failed to execute user command":
     # HKCU\Software\Policies is read-only for a standard user, so the option cannot be set there. (Elevated, it can be.)
     if (-not $elevated) {
@@ -304,8 +401,11 @@ try {
     }
 
     # The all-users install switches, against the test's own places (they need elevation, not the service).
-    if ($elevated) {
-        & (Join-Path $PSScriptRoot 'all_users_switches_test.ps1') -Stage $Stage | ForEach-Object {
+    $switches = Join-Path $PSScriptRoot 'all_users_switches_test.ps1'
+    if ($elevated -and -not (Test-Path $switches)) {
+        Check $false 'the test of the all-users switches is there (tools\all_users_switches_test.ps1)'
+    } elseif ($elevated) {
+        & $switches -Stage $Stage | ForEach-Object {
             if ($_ -like 'FAIL:*') { $script:failures++ }
             if ($_ -notmatch '^\d+ failed$') { $_ }
         }
@@ -351,10 +451,46 @@ try {
         Check ($names -contains 'installer-probe.txt') 'the program indexes when it runs as administrator'
         Stop-Backends
 
+        # A window whose first scan the service has just begun (its settings and data in the test's own places).
+        function Start-ServiceWindow {
+            $env:APPDATA = Join-Path $work 'service-roaming'
+            $env:LOCALAPPDATA = Join-Path $work ('service-local-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+            New-Item -ItemType Directory -Force $env:APPDATA, $env:LOCALAPPDATA | Out-Null
+            try {
+                $w = Start-Process -FilePath "$pf\everywhere.exe" -ArgumentList '--startup', '-instance', "installer-test-$PID" -PassThru
+                $w.Handle | Out-Null
+            } finally {
+                $env:APPDATA = $savedAppData
+                $env:LOCALAPPDATA = $savedLocalData
+            }
+            Wait-Window | Out-Null
+            return $w
+        }
+        $installAgain = '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ALLUSERS', '/INDEXINGMODE=service'
+        $w = Start-ServiceWindow
+        $before = (Get-CimInstance Win32_Service -Filter "Name='EverywhereIndex'").ProcessId
+        $p = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList ($installAgain + "/LOG=`"$work\setup-over.log`"")
+        $svc = Get-CimInstance Win32_Service -Filter "Name='EverywhereIndex'"
+        Check ($p.ExitCode -eq 0 -and $w.WaitForExit(1000) -and $svc.State -eq 'Running' -and $svc.ProcessId -ne $before) 'installing over a running window and service closes both and starts the new service'
+        # A service that was removed while something held it: it runs on, marked for deletion.
+        $w = Start-ServiceWindow
+        sc.exe delete EverywhereIndex | Out-Null
+        Remove-Item $machineKey, "$pf\unins000.*" -Recurse -Force
+        $p = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList ($installAgain + "/LOG=`"$work\setup-half.log`"")
+        $svc = Get-CimInstance Win32_Service -Filter "Name='EverywhereIndex'"
+        $log = Get-Content "$work\setup-half.log" -Raw -ErrorAction SilentlyContinue
+        if ($log -match 'Failed to execute[^\r\n]*') { Note $Matches[0] }
+        Check ($p.ExitCode -eq 0 -and $w.WaitForExit(1000) -and $svc.State -eq 'Running' -and (Test-Path $machineKey)) 'installing over a half removed service installs and starts it again'
+
         # Uninstalling removes the service.
+        $w = Start-ServiceWindow
         $uninstaller = Join-Path $pf 'unins000.exe'
         Start-Process -FilePath $uninstaller -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
         Check ([bool](Wait-Until { -not (Get-Service EverywhereIndex -ErrorAction SilentlyContinue) -and -not (Test-Path $machineKey) } 60)) 'the uninstaller removes the service'
+        $empty = Wait-Until { -not (Test-Path $pf) } 10
+        if (-not $empty) { Note "left: $((Get-ChildItem -Recurse -File $pf | Select-Object -First 5 -ExpandProperty Name) -join ', ')" }
+        Check ($empty -and $w.WaitForExit(1000)) 'and closes the window, leaving nothing in the program folder'
+        if (-not $w.HasExited) { Stop-Process -Id $w.Id -Force }
 
         # An administrator command that fails is reported and the installation finishes, as Everything's installer
         # reports "Failed to execute admin command": the test makes the service's start ask for one that does not exist.
@@ -419,10 +555,11 @@ try {
     Stop-Backends
     # Whatever this run installed goes, even when a step above failed: the uninstallers first, then anything of
     # theirs that is left and points into this run's folder (and nothing else).
-    $userUninstaller = Join-Path $work 'app\unins000.exe'
-    if ((Test-Path $userKey) -and (Test-Path $userUninstaller)) {
-        Start-Process -FilePath $userUninstaller -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
-        Wait-Until { -not (Test-Path $userKey) } 60 | Out-Null
+    foreach ($userUninstaller in "$work\app\unins000.exe", "$work\app tray\unins000.exe") {
+        if ((Test-Path $userKey) -and (Test-Path $userUninstaller)) {
+            Start-Process -FilePath $userUninstaller -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+            Wait-Until { -not (Test-Path $userKey) } 60 | Out-Null
+        }
     }
     if ((Test-Path $userKey) -and ((Get-ItemProperty $userKey).InstallLocation -like "$work*")) { Remove-Item $userKey }
     foreach ($link in "$userPrograms\Everywhere.lnk", "$userDesktop\Everywhere.lnk") {

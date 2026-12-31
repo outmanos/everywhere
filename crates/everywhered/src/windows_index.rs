@@ -5,96 +5,165 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use everywhere_core::{
-    Change, Index, IndexBuilder, NO_PARENT, Perm, Stamps, WalkOptions, walk_current_thread,
-};
+use everywhere_core::{Change, Index, IndexBuilder, Perm, Stamps, WalkOptions, walk_current_thread};
 use everywhere_sys::{
     LocalPipe, as_pipe_client, fixed_ntfs_roots, index_service_pid, index_service_stopping,
-    open_index_broker, process_is_elevated, run_index_service, set_pipe_nonblocking,
+    open_index_broker, pipe_client_is_here, pipe_is_closed, process_is_elevated, run_index_service,
+    set_pipe_nonblocking,
 };
 
 const SERVICE_PIPE: &str = "everywhere-index-service-v1";
 const MAX_PATH_BYTES: usize = 65534;
 const MAX_ERROR_BYTES: usize = 4096;
-const MAX_INDEX_BYTES: u64 = 512 * 1024 * 1024;
+/// For one tree, a whole drive at most: some 45 million entries. (An index cannot have more than 4 GB of names.)
+const MAX_INDEX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub(crate) const TOO_LARGE: &str = "The index is too large. Choose a smaller indexed folder.";
+pub(crate) const NO_DRIVES: &str =
+    "No fixed NTFS drives found. Choose an indexed folder from the Index menu.";
 
 pub(crate) enum Source {
     Folder,
     Administrator,
     Service,
-    Helper { name: String, pid: u32, connection: Option<File> },
+    Helper(Arc<Helper>),
+}
+
+/// The process running as administrator that indexes for this one, and the only connection it answers on: the scans and
+/// the drives' journals take turns.
+pub(crate) struct Helper {
+    name: String,
+    pid: u32,
+    connection: Mutex<Option<File>>,
+}
+
+impl Helper {
+    pub(crate) fn new(name: String, pid: u32) -> Self {
+        Self { name, pid, connection: Mutex::new(None) }
+    }
+
+    fn ask<T>(&self, question: impl FnOnce(&mut File) -> io::Result<T>) -> io::Result<T> {
+        let mut connection = self.connection.lock().unwrap_or_else(|e| e.into_inner());
+        if connection.is_none() {
+            *connection = Some(open_broker(&self.name, self.pid, Duration::from_secs(15))?);
+        }
+        let answer = question(connection.as_mut().unwrap());
+        // What it says went wrong is `Other`. After any other error the rest of an answer may still be in the pipe.
+        if let Err(error) = &answer
+            && error.kind() != io::ErrorKind::Other
+        {
+            eprintln!("everywhere: the connection to the indexing process is lost: {error}");
+            *connection = None;
+        }
+        answer
+    }
+
+    /// As `service_journal`, asked of the helper.
+    pub(crate) fn journal(&self, volume: &Path, id: u64, from: i64, max: u32) -> io::Result<JournalBatch> {
+        self.ask(|pipe| fetch_journal(pipe, JOURNAL_FOUND_REQUEST, volume, id, from, max))
+    }
 }
 
 impl Source {
     pub(crate) fn scan(&mut self, folder: Option<&Path>) -> io::Result<Index> {
         match self {
-            Self::Folder => scan(folder, everywhere_core::walk, u64::MAX),
-            Self::Administrator => scan(folder, everywhere_core::walk, u64::MAX),
+            // The manual mode too, when it was started as administrator.
+            Self::Folder | Self::Administrator
+                if process_is_elevated().unwrap_or(false)
+                    && let Some(result) =
+                        folder.and_then(|f| read_table(f, &WalkOptions::default(), u64::MAX)) =>
+            {
+                result
+            }
+            Self::Folder | Self::Administrator => {
+                scan(folder, everywhere_core::walk, &WalkOptions::default(), u64::MAX)
+            }
             Self::Service => {
                 // The service reads one tree at a time and turns the others away; a second window (or the tray app)
-                // starting at the same moment waits for its turn instead of showing an empty index.
-                let start = Instant::now();
+                // starting at the same moment waits for its turn, however long, instead of showing an empty index. The
+                // service gives up a tree nobody waits for any more, so each turn comes.
                 loop {
                     let pipe = open_broker(SERVICE_PIPE, index_service_pid()?, Duration::from_secs(2));
                     match pipe.and_then(|mut pipe| fetch(&mut pipe, folder)) {
-                        Err(error) if error.to_string() == SERVICE_BUSY && start.elapsed() < SERVICE_WAIT => {
+                        Err(error) if error.to_string() == SERVICE_BUSY => {
                             std::thread::sleep(Duration::from_secs(1));
                         }
                         result => return result,
                     }
                 }
             }
-            Self::Helper { name, pid, connection } => {
-                if connection.is_none() {
-                    *connection = Some(open_broker(name, *pid, Duration::from_secs(15))?);
-                }
-                fetch(connection.as_mut().unwrap(), folder)
-            }
+            Self::Helper(helper) => helper.ask(|pipe| fetch(pipe, folder)),
         }
     }
 }
 
 type Walk = fn(&Path, &WalkOptions) -> io::Result<(Index, everywhere_core::WalkStats)>;
 
-fn scan_root(root: &Path, walk: Walk) -> io::Result<Index> {
+fn scan_root(root: &Path, walk: Walk, options: &WalkOptions) -> io::Result<Index> {
     // Check that the root can be listed. The walker can skip unreadable descendants.
     std::fs::read_dir(root)?;
-    walk(root, &WalkOptions::default()).map(|(index, _)| index)
+    walk(root, options).map(|(index, _)| index)
 }
 
 fn scan_broker_root(root: &Path, options: &WalkOptions) -> io::Result<(Index, everywhere_core::WalkStats)> {
     walk_current_thread(root, options, MAX_INDEX_BYTES)
 }
 
-fn scan(folder: Option<&Path>, walk: Walk, max_bytes: u64) -> io::Result<Index> {
+/// The index of a whole NTFS drive from its file table, as Everything reads it: it takes seconds where the walk takes
+/// minutes. For the processes that run with an administrator's rights or more. `None` for what is to be walked: a folder,
+/// a drive of another kind and one whose table cannot be read.
+fn read_table(root: &Path, options: &WalkOptions, max_bytes: u64) -> Option<io::Result<Index>> {
+    if root.parent().is_some() {
+        return None;
+    }
+    match everywhere_core::ntfs::read_volume(root, options, max_bytes) {
+        Ok((index, stats)) => {
+            if stats.bad_records > 0 {
+                eprintln!(
+                    "everywhere: {}: {} damaged records of the file table were left out",
+                    root.display(),
+                    stats.bad_records
+                );
+            }
+            Some(Ok(index))
+        }
+        // The walk would find the same.
+        Err(error) if error.kind() == io::ErrorKind::Interrupted || error.to_string() == TOO_LARGE => {
+            Some(Err(error))
+        }
+        Err(error) => {
+            eprintln!("everywhere: {} is read folder by folder: {error}", root.display());
+            None
+        }
+    }
+}
+
+fn scan(folder: Option<&Path>, walk: Walk, options: &WalkOptions, max_bytes: u64) -> io::Result<Index> {
     if let Some(root) = folder {
-        return scan_root(root, walk)
+        return scan_root(root, walk, options)
             .map_err(|error| io::Error::other(format!("Cannot index {}: {error}", root.display())));
     }
     let mut roots = fixed_ntfs_roots()?.into_iter();
     let Some(first) = roots.next() else {
-        return Err(io::Error::other(
-            "No fixed NTFS drives found. Choose an indexed folder from the Index menu.",
-        ));
+        return Err(io::Error::other(NO_DRIVES));
     };
     if roots.len() == 0 {
-        return scan_root(&first, walk);
+        return scan_root(&first, walk, options);
     }
     let mut parts = Vec::new();
     let mut bytes = 0u64;
     for root in std::iter::once(first).chain(roots) {
-        let index = match scan_root(&root, walk) {
+        let index = match scan_root(&root, walk, options) {
             Ok(index) => index,
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => continue,
             Err(error) => return Err(error),
         };
         bytes = bytes.saturating_add(index.index_bytes());
         if bytes > max_bytes {
-            return Err(io::Error::other("The index is too large. Choose a smaller indexed folder."));
+            return Err(io::Error::other(TOO_LARGE));
         }
         parts.push(index);
     }
@@ -103,25 +172,7 @@ fn scan(folder: Option<&Path>, walk: Walk, max_bytes: u64) -> io::Result<Index> 
 
 /// One index of several: each part's roots stay roots, side by side.
 pub(crate) fn combine(parts: Vec<Index>) -> io::Result<Index> {
-    let mut combined = IndexBuilder::new();
-    for index in &parts {
-        let base = combined.len() as u32;
-        for id in 0..index.len() as u32 {
-            let (size, mtime) = index.stored_size_mtime(id);
-            combined
-                .push_full(
-                    index.name(id),
-                    index.parent(id).map_or(NO_PARENT, |parent| parent + base),
-                    size,
-                    mtime,
-                    index.flags(id),
-                    index.perm(id),
-                    index.stamps(id),
-                )
-                .map_err(io::Error::other)?;
-        }
-    }
-    Ok(combined.build())
+    IndexBuilder::join(parts).map_err(io::Error::other)
 }
 
 /// A folder of Options > Indexes > Folders, read as the window's backend reads the chosen folder.
@@ -151,8 +202,6 @@ fn open_broker(name: &str, pid: u32, timeout: Duration) -> io::Result<File> {
 
 /// What the service answers while it reads a tree for another client.
 const SERVICE_BUSY: &str = "The Everywhere Service is indexing another folder. Retry from the Index menu.";
-/// How long a client waits for its turn: a whole drive takes the service well under a minute.
-const SERVICE_WAIT: Duration = Duration::from_secs(300);
 
 fn fetch(pipe: &mut File, folder: Option<&Path>) -> io::Result<Index> {
     let path: Vec<u8> = folder
@@ -456,7 +505,6 @@ fn reply_journal(
     let id = u64::from_le_bytes(args[1..9].try_into().unwrap());
     let from = i64::from_le_bytes(args[9..17].try_into().unwrap());
     let max = u32::from_le_bytes(args[17..21].try_into().unwrap()).min(MAX_JOURNAL_RECORDS) as usize;
-    let found = found && service;
     let read = |max: usize| {
         if !letter.is_ascii_uppercase() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "expected a volume such as C:"));
@@ -495,7 +543,7 @@ fn reply_journal(
         }
         max /= 2;
     };
-    transport.deadline = service.then(|| Instant::now() + Duration::from_secs(30));
+    transport.answer(service.then_some(Duration::from_secs(30)));
     let error = match result {
         Ok(body) if (body.len() as u64) <= MAX_RECENT_BYTES => {
             transport.write_all(&(body.len() as u64).to_le_bytes())?;
@@ -564,7 +612,7 @@ fn reply_recent(pipe: &File, transport: &mut BrokerTransport<'_>, service: bool)
     } else {
         Err(io::Error::new(io::ErrorKind::InvalidInput, "expected a volume such as C:"))
     };
-    transport.deadline = service.then(|| Instant::now() + Duration::from_secs(30));
+    transport.answer(service.then_some(Duration::from_secs(30)));
     let error = match result.map(|changes| encode_recent(&changes)) {
         Ok(body) if (body.len() as u64) <= MAX_RECENT_BYTES && !body.is_empty() => {
             transport.write_all(&(body.len() as u64).to_le_bytes())?;
@@ -594,7 +642,7 @@ fn reply(mut pipe: impl Write, result: io::Result<Index>) -> io::Result<()> {
             pipe.write_all(&index.index_bytes().to_le_bytes())?;
             return index.write_index(pipe);
         }
-        Ok(_) => "The index is too large. Choose a smaller indexed folder.".to_owned(),
+        Ok(_) => TOO_LARGE.to_owned(),
         Err(error) => error.to_string(),
     };
     let bytes = error.as_bytes();
@@ -607,20 +655,45 @@ fn reply(mut pipe: impl Write, result: io::Result<Index>) -> io::Result<()> {
 struct BrokerTransport<'a> {
     pipe: &'a File,
     deadline: Option<Instant>,
+    /// While an answer is sent: how long the client may take nothing, when it began and what it took so far.
+    answer: Option<(Duration, Instant, u64)>,
 }
 
-impl BrokerTransport<'_> {
+impl<'a> BrokerTransport<'a> {
+    fn new(pipe: &'a File, patience: Option<Duration>) -> Self {
+        Self { pipe, deadline: patience.map(|p| Instant::now() + p), answer: None }
+    }
+
+    /// From here on an answer of any size is sent: the client has `patience` from the last it took. One that takes less
+    /// than 1 MB a second over the whole is given up as well, or it could hold the service's memory for days.
+    fn answer(&mut self, patience: Option<Duration>) {
+        self.deadline = patience.map(|p| Instant::now() + p);
+        self.answer = patience.map(|p| (p, Instant::now(), 0));
+    }
+
     fn transfer(&mut self, mut io: impl FnMut(&mut &File) -> io::Result<usize>) -> io::Result<usize> {
         let Some(deadline) = self.deadline else { return io(&mut self.pipe) };
-        while Instant::now() < deadline {
+        let mut wait = Duration::from_micros(500);
+        loop {
             match io(&mut self.pipe) {
                 Ok(0) => (),
                 Err(error) if error.raw_os_error() == Some(232) => (), // ERROR_NO_DATA
-                result => return result,
+                Ok(bytes) => {
+                    if let Some((patience, began, taken)) = &mut self.answer {
+                        *taken += bytes as u64;
+                        let slowest = *began + *patience * 2 + Duration::from_micros(*taken);
+                        self.deadline = Some((Instant::now() + *patience).min(slowest));
+                    }
+                    return Ok(bytes);
+                }
+                error => return error,
             }
-            std::thread::sleep(Duration::from_millis(20));
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "index pipe transfer timed out"));
+            }
+            std::thread::sleep(wait);
+            wait = (wait * 2).min(Duration::from_millis(20));
         }
-        Err(io::Error::new(io::ErrorKind::TimedOut, "index pipe transfer timed out"))
     }
 }
 
@@ -640,9 +713,36 @@ impl Write for BrokerTransport<'_> {
     }
 }
 
+/// Runs a scan for the client of `pipe`, which is told to end when the client is gone: a window
+/// that was closed would otherwise keep the next one waiting for a tree nobody takes.
+fn while_wanted(pipe: &File, scan: impl FnOnce(&WalkOptions) -> io::Result<Index>) -> io::Result<Index> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let finished = AtomicBool::new(false);
+    struct Finished<'a>(&'a AtomicBool, std::thread::Thread);
+    impl Drop for Finished<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+            self.1.unpark();
+        }
+    }
+    std::thread::scope(|scope| {
+        let looks = scope.spawn(|| {
+            while !finished.load(Ordering::Acquire) {
+                if pipe_is_closed(pipe) {
+                    stop.store(true, Ordering::Relaxed);
+                    return;
+                }
+                std::thread::park_timeout(Duration::from_millis(200));
+            }
+        });
+        // Also when the scan panics, or the scope would wait for ever.
+        let _over = Finished(&finished, looks.thread().clone());
+        scan(&WalkOptions { stop: Some(Arc::clone(&stop)), ..WalkOptions::default() })
+    })
+}
+
 fn request(pipe: &File, service: bool) -> io::Result<()> {
-    let deadline = service.then(|| Instant::now() + Duration::from_secs(5));
-    let mut transport = BrokerTransport { pipe, deadline };
+    let mut transport = BrokerTransport::new(pipe, service.then_some(Duration::from_secs(5)));
     let mut len = [0; 4];
     transport.read_exact(&mut len)?;
     if u32::from_le_bytes(len) == RECENT_REQUEST {
@@ -651,8 +751,7 @@ fn request(pipe: &File, service: bool) -> io::Result<()> {
     if u32::from_le_bytes(len) == JOURNAL_REQUEST {
         return reply_journal(pipe, &mut transport, service, false);
     }
-    // Only the service answers it: what the helper may show is what its caller could see.
-    if u32::from_le_bytes(len) == JOURNAL_FOUND_REQUEST && service {
+    if u32::from_le_bytes(len) == JOURNAL_FOUND_REQUEST {
         return reply_journal(pipe, &mut transport, service, true);
     }
     let len = u32::from_le_bytes(len) as usize;
@@ -678,7 +777,7 @@ fn request(pipe: &File, service: bool) -> io::Result<()> {
         }
         Some(path)
     };
-    static SERVICE_SCAN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static SERVICE_SCAN: Mutex<()> = Mutex::new(());
     let _slot = if service {
         match SERVICE_SCAN.try_lock() {
             Ok(slot) => Some(slot),
@@ -689,14 +788,17 @@ fn request(pipe: &File, service: bool) -> io::Result<()> {
     } else {
         None
     };
-    // The Windows service indexes as LocalSystem, the way Everything's service does, so the whole
-    // machine appears; the helper keeps the caller's token.
-    let result = if service {
-        scan(folder.as_deref(), scan_broker_root, MAX_INDEX_BYTES)
-    } else {
-        as_pipe_client(pipe, || scan(folder.as_deref(), scan_broker_root, MAX_INDEX_BYTES))
-    };
-    transport.deadline = service.then(|| Instant::now() + Duration::from_secs(30));
+    // Both read whole NTFS drives from their file tables, so every name on them appears, as in Everything (the owner's
+    // choice). What is walked, the service walks as LocalSystem and the helper with the caller's token.
+    let walk = |options: &WalkOptions| scan(folder.as_deref(), scan_broker_root, options, MAX_INDEX_BYTES);
+    let table =
+        |options: &WalkOptions| folder.as_deref().and_then(|root| read_table(root, options, MAX_INDEX_BYTES));
+    let result = while_wanted(pipe, |options| match table(options) {
+        Some(result) => result,
+        None if service => walk(options),
+        None => as_pipe_client(pipe, || walk(options)),
+    });
+    transport.answer(service.then_some(Duration::from_secs(30)));
     reply(&mut transport, result)
 }
 
@@ -747,6 +849,8 @@ pub(crate) fn helper(name: &str) -> io::Result<()> {
             "the indexing helper must run as administrator",
         ));
     }
+    // Its answers are about whole drives: what changed in a folder closed to administrators is looked up too.
+    let _ = everywhere_sys::enable_backup_privilege();
     let pipe = LocalPipe::broker(name)?;
     let instance = pipe.listen(true)?;
     let connected = Arc::new(AtomicBool::new(false));
@@ -759,13 +863,58 @@ pub(crate) fn helper(name: &str) -> io::Result<()> {
     });
     LocalPipe::connect(&instance)?;
     connected.store(true, Ordering::Release);
+    // It tells every name on the drives: not to somebody else who is signed in and came first.
+    if !pipe_client_is_here(&instance) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "a client of another session"));
+    }
     while request(&instance, false).is_ok() {}
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use everywhere_core::{FLAG_DIR, NO_PARENT};
+
     use super::*;
+
+    /// 1.0.1: the service gives up a scan whose client is gone, and not one whose client waits.
+    #[test]
+    fn a_scan_ends_when_its_client_is_gone() {
+        let name = format!("everywhere-left-{}", std::process::id());
+        let pipe = LocalPipe::broker(&name).unwrap();
+        let mut first = true;
+        for stays in [true, false] {
+            let instance = pipe.listen(first).unwrap();
+            first = false;
+            let server = std::thread::spawn(move || {
+                LocalPipe::connect(&instance).unwrap();
+                set_pipe_nonblocking(&instance).unwrap();
+                while_wanted(&instance, |options| {
+                    let stop = options.stop.clone().unwrap();
+                    let started = Instant::now();
+                    while !stop.load(Ordering::Relaxed) && started.elapsed() < Duration::from_secs(5) {
+                        if stays && started.elapsed() > Duration::from_secs(1) {
+                            return Err(io::Error::other("done"));
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    // The walk itself ends too.
+                    walk_current_thread(&std::env::temp_dir(), options, u64::MAX).map(|(index, _)| index)
+                })
+            });
+            let client = open_broker(&name, std::process::id(), Duration::from_secs(5)).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!server.is_finished(), "it goes on while the client waits");
+            if stays {
+                assert_eq!(server.join().unwrap().unwrap_err().to_string(), "done");
+                drop(client);
+            } else {
+                drop(client);
+                let error = server.join().unwrap().unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::Interrupted, "{error}");
+            }
+        }
+    }
 
     #[test]
     fn journal_batches_cross_the_pipe_whole() {
@@ -872,10 +1021,10 @@ mod tests {
     }
 
     /// On the test volume (tools/usn-test.ps1, as administrator): the service tells of a new, a renamed and a deleted
-    /// folder below a folder its client cannot list, with what is in them, and the helper of none of it (#461).
+    /// folder below a folder its client cannot list, with what is in them, as the helper does, and the older request leaves them out (#461).
     #[test]
     #[ignore = "needs an administrator and a test volume: tools/usn-test.ps1"]
-    fn usn_changes_the_client_cannot_list_come_from_the_service_only() {
+    fn usn_changes_the_client_cannot_list_come_from_the_service_and_the_helper() {
         let Ok(volume) = std::env::var("EVERYWHERE_USN_TEST_VOLUME") else {
             eprintln!("no EVERYWHERE_USN_TEST_VOLUME: skipped");
             return;
@@ -899,7 +1048,7 @@ mod tests {
             let status = std::process::Command::new("icacls").arg(&shut).args(args).output().unwrap().status;
             assert!(status.success(), "icacls {args:?}");
         };
-        // The service of this test is this user too, so it is asked before the folder is denied to them.
+        // The service and the helper of this test are this user too, so they are asked before the folder is denied to them.
         let ask = |code: u32, service: bool| {
             let name = format!("everywhere-usn-found-{}-{code}-{service}", std::process::id());
             let pipe = LocalPipe::broker(&name).unwrap();
@@ -914,19 +1063,24 @@ mod tests {
             batch
         };
         let as_service = ask(JOURNAL_FOUND_REQUEST, true);
-        let refused = ask(JOURNAL_FOUND_REQUEST, false);
+        let as_helper = ask(JOURNAL_FOUND_REQUEST, false);
         icacls(&["/deny", &format!("{user}:(RD)")]);
         assert!(std::fs::read_dir(&shut).is_err(), "the folder cannot be listed");
-        let as_helper = ask(JOURNAL_REQUEST, false);
+        let as_client = ask(JOURNAL_REQUEST, false);
         icacls(&["/remove:d", &user]);
         std::fs::remove_dir_all(&shut).unwrap();
         if !had_journal {
             everywhere_sys::usn_delete(&volume).unwrap();
         }
-        assert!(refused.is_err(), "the helper does not answer it");
         let below =
             |name: &str| format!("{}/{name}", shut.to_string_lossy().replace('\\', "/")).to_lowercase();
         let found = as_service.unwrap().found;
+        // Not their times of access: the first answer read the folders.
+        let paths = |found: &[Change]| {
+            let one = |c: &Change| (c.path().to_vec(), matches!(c, Change::Upsert { .. }));
+            found.iter().map(one).collect::<Vec<_>>()
+        };
+        assert_eq!(paths(&as_helper.unwrap().found), paths(&found), "the helper answers the same");
         let state = |name: &str| {
             let is = |c: &&Change| String::from_utf8_lossy(c.path()).to_lowercase() == below(name);
             found.iter().rfind(is).map(|c| matches!(c, Change::Upsert { .. }))
@@ -944,8 +1098,117 @@ mod tests {
         let direct = |path: &Path| {
             path.parent().is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(&shut.to_string_lossy()))
         };
-        let helper = as_helper.unwrap();
-        assert!(!helper.changes.iter().any(|(_, path)| direct(path)), "{:?}", helper.changes);
-        assert!(helper.renames.is_empty(), "{:?}", helper.renames);
+        let client = as_client.unwrap();
+        assert!(!client.changes.iter().any(|(_, path)| direct(path)), "{:?}", client.changes);
+        assert!(client.renames.is_empty(), "{:?}", client.renames);
+    }
+
+    /// A made-up drive: a folder for each thousand files.
+    fn made_up(root: &str, entries: usize) -> Index {
+        let mut b = IndexBuilder::new();
+        let top =
+            b.push_full(root.as_bytes(), NO_PARENT, 0, 1, FLAG_DIR, Perm::OPEN, Stamps::default()).unwrap();
+        let mut folder = top;
+        for i in 1..entries {
+            let name = format!("a file with a usual name {i:08}.txt");
+            let (parent, flags) = if i % 1000 == 1 { (top, FLAG_DIR) } else { (folder, 0) };
+            let id = b
+                .push_full(name.as_bytes(), parent, i as u64, i as i64, flags, Perm::OPEN, Stamps::default())
+                .unwrap();
+            if flags == FLAG_DIR {
+                folder = id;
+            }
+        }
+        b.build()
+    }
+
+    /// Reads as a busy computer does: `rest` after every megabyte.
+    struct Slow<'a>(&'a mut File, Duration, usize);
+    impl Read for Slow<'_> {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            let most = bytes.len().min(1 << 20);
+            let n = self.0.read(&mut bytes[..most])?;
+            self.2 += n;
+            if self.2 >= 1 << 20 {
+                self.2 = 0;
+                std::thread::sleep(self.1);
+            }
+            Ok(n)
+        }
+    }
+
+    /// Sends `index` as the service does, to a client that rests after every megabyte: what each side made of it.
+    fn sent(index: Index, patience: Duration, rest: Duration) -> (io::Result<()>, io::Result<Index>) {
+        let name = format!("everywhere-send-{}-{}", std::process::id(), rest.as_nanos());
+        let pipe = LocalPipe::broker(&name).unwrap();
+        let instance = pipe.listen(true).unwrap();
+        let mut client = open_broker(&name, std::process::id(), Duration::from_secs(5)).unwrap();
+        LocalPipe::connect(&instance).unwrap();
+        set_pipe_nonblocking(&instance).unwrap();
+        std::thread::scope(|scope| {
+            let server = scope.spawn(move || {
+                let mut transport = BrokerTransport::new(&instance, None);
+                transport.answer(Some(patience));
+                let result = reply(&mut transport, Ok(index));
+                // As `request` ends once the client has read it all or is gone.
+                while result.is_ok() && !pipe_is_closed(&instance) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                result
+            });
+            let size = read_size(&mut client).unwrap();
+            let got = Index::read_index(Slow(&mut client, rest, 0).take(size), size);
+            drop(client);
+            (server.join().unwrap(), got)
+        })
+    }
+
+    #[test]
+    fn an_answer_may_take_longer_than_the_client_may_rest() {
+        let index = made_up("Q:/", 100_000);
+        let megabytes = index.index_bytes() >> 20;
+        let patience = Duration::from_millis(300);
+        let rest = Duration::from_millis(100);
+        let start = Instant::now();
+        let (sent_all, got) = sent(index, patience, rest);
+        sent_all.unwrap();
+        assert_eq!(got.unwrap().len(), 100_000);
+        assert!(
+            start.elapsed() > rest * (megabytes as u32 - 1) && start.elapsed() > patience,
+            "{megabytes} MB"
+        );
+        // One that takes nothing for longer than that is given up.
+        let (given_up, got) = sent(made_up("Q:/", 100_000), patience, patience * 4);
+        assert_eq!(given_up.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(got.is_err());
+    }
+
+    /// EVERYWHERE_REST: milliseconds the client rests after each megabyte.
+    #[test]
+    #[ignore = "takes gigabytes; run it alone and look at the peak memory"]
+    fn ten_million_entries_go_through_the_pipe() {
+        let rest = std::env::var("EVERYWHERE_REST").ok().and_then(|r| r.parse().ok()).unwrap_or(0);
+        let index = made_up("Q:/", 10_000_000);
+        let bytes = index.index_bytes();
+        let start = Instant::now();
+        let (sent_all, got) = sent(index, Duration::from_secs(30), Duration::from_millis(rest));
+        sent_all.unwrap();
+        assert_eq!(got.unwrap().len(), 10_000_000);
+        println!("{} MB in {:?}", bytes >> 20, start.elapsed());
+    }
+
+    /// As a later scan ends in the window's backend: the index served, the drives read and the new index.
+    #[test]
+    #[ignore = "takes gigabytes; run it alone and look at the peak memory"]
+    fn ten_million_entries_are_joined() {
+        let served = made_up("Q:/", 10_000_000);
+        println!("one index: {} MB", served.index_bytes() >> 20);
+        let parts = vec![made_up("Q:/", 5_000_000), made_up("R:/", 5_000_000)];
+        let start = Instant::now();
+        let index = combine(parts).unwrap();
+        println!("joined in {:?}", start.elapsed());
+        let (totals, order) = (index.folder_totals(), index.name_order());
+        assert_eq!((index.len(), served.len()), (10_000_000, 10_000_000));
+        drop((totals, order));
     }
 }

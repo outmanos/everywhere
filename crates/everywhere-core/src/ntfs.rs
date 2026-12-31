@@ -473,6 +473,8 @@ struct Parsed {
     owners_elsewhere: bool,
     /// Reparse points by their base record, and whether they are links.
     reparse: Vec<(u32, bool)>,
+    /// Those that Windows shows as ordinary files and folders, and whether they are files it compressed.
+    disguised: Vec<(u32, bool)>,
     in_use: u64,
     bad: u64,
 }
@@ -537,6 +539,11 @@ fn parse_record(rec: &[u8], number: u32, out: &mut Parsed) {
                 // content is kept in some other way.
                 const COMPRESSED: u32 = 0x8000_0017;
                 let tag = resident_value(attr).and_then(|v| u32_at(v, 0));
+                // OneDrive's and others' files that can be elsewhere; the digit left out says which kind.
+                let cloud = tag.is_some_and(|tag| tag & 0xFFFF_0FFF == 0x9000_001A);
+                if tag == Some(COMPRESSED) || cloud {
+                    out.disguised.push((owner, !cloud));
+                }
                 if tag != Some(COMPRESSED) {
                     out.reparse.push((owner, tag.is_none_or(|tag| tag & 0x2000_0000 != 0)));
                 }
@@ -609,7 +616,46 @@ impl Places {
 /// Builds an index of an NTFS volume. `root_name` names entry 0, the volume's root
 /// directory (for example `C:` or a mount point).
 pub fn read_ntfs<R: ReadAt + ?Sized>(src: &R, root_name: &[u8]) -> io::Result<(Index, NtfsStats)> {
-    read(src, root_name, None)
+    read(src, root_name, None, false)
+}
+
+/// Reads a table that is in use, and once more when it looks damaged. A few records damaged for good are left out, as
+/// Windows cannot open them either (`NtfsStats::bad_records` says how many); an error when it is more than that.
+#[cfg(any(windows, test))]
+fn read_soundly(mut read: impl FnMut() -> io::Result<(Index, NtfsStats)>) -> io::Result<(Index, NtfsStats)> {
+    const FEW: u64 = 100;
+    // Files made, moved and deleted during the reading leave a few names without their folder.
+    let whole = |s: &NtfsStats| s.orphans <= 1000 + s.entries / 1000;
+    let first = read()?;
+    if first.1.bad_records == 0 && whole(&first.1) {
+        return Ok(first);
+    }
+    drop(first);
+    let (index, stats) = read()?;
+    if stats.bad_records <= FEW && whole(&stats) {
+        return Ok((index, stats));
+    }
+    Err(bad(&format!("{} damaged records and {} names without a folder", stats.bad_records, stats.orphans)))
+}
+
+/// The same for a volume Windows has mounted, as its folders show it: the root is named as `walk` names it. `budget`: the
+/// most bytes the index may take. Needs an administrator's rights.
+#[cfg(windows)]
+pub fn read_volume(
+    root: &std::path::Path,
+    options: &crate::WalkOptions,
+    budget: u64,
+) -> io::Result<(Index, NtfsStats)> {
+    let name = root.to_string_lossy().replace('\\', "/");
+    let (index, stats) = read_soundly(|| {
+        // Opened each time: that has Windows write what it holds in memory.
+        let src = crate::source::VolumeFile::open(root, options)?;
+        read(&src, name.as_bytes(), None, true)
+    })?;
+    if index.index_bytes() > budget {
+        return Err(io::Error::other("The index is too large. Choose a smaller indexed folder."));
+    }
+    Ok((index, stats))
 }
 
 /// The same for a volume Linux has mounted, as the kernel shows it.
@@ -618,7 +664,7 @@ pub fn read_mounted_ntfs<R: ReadAt + ?Sized>(
     root_name: &[u8],
     shown: Shown<'_>,
 ) -> io::Result<(Index, NtfsStats)> {
-    read(src, root_name, Some(shown))
+    read(src, root_name, Some(shown), false)
 }
 
 /// Where a name is that leads to no root.
@@ -659,6 +705,7 @@ fn read<R: ReadAt + ?Sized>(
     src: &R,
     root_name: &[u8],
     mut mounted: Option<Shown<'_>>,
+    live: bool, // Windows has it mounted: a record can be read while it is written
 ) -> io::Result<(Index, NtfsStats)> {
     let started = Instant::now();
     let mut sector = [0u8; 512];
@@ -673,7 +720,7 @@ fn read<R: ReadAt + ?Sized>(
 
     let chunk_records = CHUNK / record;
     let chunks: Vec<u64> = (0..records).step_by(chunk_records as usize).collect();
-    let parsed: Vec<Parsed> = chunks
+    let mut parsed: Vec<Parsed> = chunks
         .par_iter()
         .map(|&first| {
             let count = chunk_records.min(records - first);
@@ -681,10 +728,23 @@ fn read<R: ReadAt + ?Sized>(
             read_mapped(src, &runs, boot.cluster, first * record, &mut buf)?;
             let mut out = Parsed::default();
             for (k, rec) in buf.chunks_exact_mut(boot.record).enumerate() {
+                if live && &rec[..4] == b"BAAD" {
+                    out.bad += 1; // found damaged by the file system
+                    continue;
+                }
                 if &rec[..4] != b"FILE" {
                     continue; // never used, or marked bad by the file system
                 }
-                if apply_fixup(rec) {
+                let mut whole = apply_fixup(rec);
+                for _ in 0..3 {
+                    if whole || !live {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                    read_mapped(src, &runs, boot.cluster, (first + k as u64) * record, rec)?;
+                    whole = rec[..4] == *b"FILE" && apply_fixup(rec);
+                }
+                if whole {
                     parse_record(rec, (first + k as u64) as u32, &mut out);
                 } else {
                     out.bad += 1;
@@ -702,20 +762,38 @@ fn read<R: ReadAt + ?Sized>(
     let mut stats = NtfsStats { records, ..NtfsStats::default() };
     // Names carry the chunk they came from in place of a pointer to its text.
     let mut names: Vec<(NameRef, u32)> = Vec::with_capacity(parsed.iter().map(|p| p.names.len()).sum());
-    for (c, p) in parsed.iter().enumerate() {
+    for (c, p) in parsed.iter_mut().enumerate() {
         stats.in_use += p.in_use;
         stats.bad_records += p.bad;
-        for &(r, t, m, st) in &p.metas {
+        // Taken out, so that their memory is free again before the index is built.
+        for (r, t, m, st) in std::mem::take(&mut p.metas) {
             if let Some(r) = places.of(r) {
                 (mtime[r], meta[r], stamp[r]) = (t, m, st);
             }
         }
-        for &(r, s) in &p.sizes {
+        for (r, s) in std::mem::take(&mut p.sizes) {
             if let Some(r) = places.of(r) {
                 size[r] = s;
             }
         }
         names.extend(p.names.iter().map(|&nr| (nr, c as u32)));
+    }
+    if live {
+        // What the folders of a mounted volume do not show: that a file has extended attributes, the file system's own mark
+        // of a folder, and how compressed files
+        // and those of a cloud drive are kept.
+        const HAS_EA: u32 = 0x4_0000;
+        const FOLDER: u32 = 0x1000_0000;
+        const SPARSE: u32 = 0x200;
+        for s in &mut stamp {
+            s.attrs &= !(HAS_EA | FOLDER);
+        }
+        for &(record, compressed) in parsed.iter().flat_map(|p| &p.disguised) {
+            if let Some(r) = places.of(record) {
+                meta[r] &= !META_REPARSE;
+                stamp[r].attrs &= !(FILE_ATTRIBUTE_REPARSE_POINT | if compressed { SPARSE } else { 0 });
+            }
+        }
     }
     let mut owners: HashMap<u32, Perm> = HashMap::new();
     if mounted.is_some() {
@@ -856,6 +934,29 @@ fn read<R: ReadAt + ?Sized>(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_table_in_use_that_looks_damaged_is_read_again_and_then_refused() {
+        let run = |stats: &[(u64, u64)]| {
+            let mut times = 0;
+            let result = read_soundly(|| {
+                let (bad_records, orphans) = stats[times];
+                times += 1;
+                Ok((IndexBuilder::new().build(), NtfsStats { bad_records, orphans, ..NtfsStats::default() }))
+            });
+            (times, result.map_err(|e| e.to_string()).err())
+        };
+        assert_eq!(run(&[(0, 3)]), (1, None));
+        assert_eq!(run(&[(1, 0), (0, 0)]), (2, None));
+        // A few that stay damaged do not cost the whole drive its quick reading.
+        assert_eq!(run(&[(100, 0), (100, 3)]), (2, None));
+        let (times, error) = run(&[(0, 5000), (101, 0)]);
+        assert_eq!(
+            (times, error.as_deref()),
+            (2, Some("NTFS: 101 damaged records and 0 names without a folder"))
+        );
+        assert!(run(&[(0, 5000), (0, 5000)]).1.is_some());
+    }
+
     fn boot_sector(spc: u8, rec: i8) -> Vec<u8> {
         let mut b = vec![0u8; 512];
         b[3..11].copy_from_slice(b"NTFS    ");
@@ -918,6 +1019,95 @@ mod tests {
         assert_eq!(owner_in(&entry(b"system.posix_acl_access", b"x", true), &mut others), None);
         assert!(others);
         (0..whole.len()).for_each(|n| _ = owner_in(&whole[..n], &mut others));
+    }
+
+    fn attribute(kind: u32, value: &[u8]) -> Vec<u8> {
+        let len = (0x18 + value.len()).next_multiple_of(8);
+        let mut a = [kind.to_le_bytes(), (len as u32).to_le_bytes()].concat();
+        a.resize(0x18, 0);
+        a[0x10..0x14].copy_from_slice(&(value.len() as u32).to_le_bytes());
+        a[0x14] = 0x18;
+        a.extend(value);
+        a.resize(len, 0);
+        a
+    }
+
+    fn file_record(folder: bool, attributes: &[Vec<u8>]) -> Vec<u8> {
+        let mut r = b"FILE\x30\0\x03\0".to_vec();
+        r.resize(0x38, 0);
+        r[0x14] = 0x38;
+        r[0x16] = 1 | if folder { 2 } else { 0 };
+        r.extend(attributes.concat());
+        r.extend(ATTR_END.to_le_bytes());
+        let used = r.len() as u32;
+        r[0x18..0x1C].copy_from_slice(&used.to_le_bytes());
+        r.resize(1024, 0);
+        r[0x30] = 1; // the check value, over the last two bytes of each sector, which are zeros here
+        (r[510], r[1022]) = (1, 1);
+        r
+    }
+
+    /// A small volume: a compressed file, one of a cloud drive, a link and a file with extended attributes.
+    fn volume() -> Vec<u8> {
+        let info = |attrs: u32| {
+            let mut v = vec![0u8; 0x30];
+            v[0x20..0x24].copy_from_slice(&attrs.to_le_bytes());
+            attribute(ATTR_STANDARD_INFORMATION, &v)
+        };
+        let name = |name: &str| {
+            let mut v = vec![0u8; 0x42];
+            v[0] = ROOT_RECORD as u8;
+            v[0x40] = name.len() as u8;
+            v[0x41] = 1;
+            v.extend(name.encode_utf16().flat_map(u16::to_le_bytes));
+            attribute(ATTR_FILE_NAME, &v)
+        };
+        let file = |called: &str, attrs: u32, tag: u32| {
+            let mut all = vec![info(attrs), name(called), attribute(ATTR_DATA, b"seven b")];
+            all.extend((tag != 0).then(|| attribute(ATTR_REPARSE_POINT, &tag.to_le_bytes())));
+            file_record(false, &all)
+        };
+        let mut table = vec![0u8; 0x48];
+        table[..4].copy_from_slice(&ATTR_DATA.to_le_bytes());
+        table[4] = 0x48;
+        table[8] = 1;
+        table[0x20] = 0x40;
+        table[0x30..0x38].copy_from_slice(&(32u64 * 1024).to_le_bytes());
+        table[0x40..0x43].copy_from_slice(&[0x11, 64, 4]);
+        let mut records = vec![vec![0u8; 1024]; 32];
+        records[0] = file_record(false, &[table]);
+        records[ROOT_RECORD as usize] = file_record(true, &[info(0x6)]);
+        records[24] = file("compressed", 0x620, 0x8000_0017);
+        records[25] = file("cloud", 0x620, 0x9000_301A);
+        records[26] = file("link", 0x420, 0xA000_000C);
+        records[27] = file("attributes", 0x4_0000, 0);
+        let mut image = boot_sector(1, -10);
+        image.resize(4 * 512, 0);
+        image.extend(records.concat());
+        image
+    }
+
+    #[test]
+    fn a_volume_windows_has_mounted_is_shown_as_its_folders_show_it() {
+        let shown = |live| {
+            let (index, _) = read(&volume()[..], b"C:/", None, live).unwrap();
+            let entry = |id| (index.path_lossy(id), index.size(id), index.stamps(id).attrs, index.flags(id));
+            (1..index.len() as u32).map(entry).collect::<Vec<_>>()
+        };
+        let entry = |name: &str, attrs, flags| (format!("C:/{name}"), 7, attrs, flags);
+        let mut live = shown(true);
+        live.sort();
+        assert_eq!(
+            live,
+            [
+                entry("attributes", 0x80, 0),
+                entry("cloud", 0x220, 0),
+                entry("compressed", 0x20, 0),
+                entry("link", 0x420, FLAG_SYMLINK),
+            ]
+        );
+        // A volume that is not mounted says what its records say.
+        assert!(shown(false).contains(&entry("compressed", 0x620, FLAG_SYMLINK)));
     }
 
     #[test]

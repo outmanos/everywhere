@@ -158,6 +158,18 @@ fn open(volume: &Path, write: bool) -> io::Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
 }
 
+/// The volume of `root` (`X:` or `X:\\`), to read its sectors. What Windows still holds in memory of it is written first,
+/// so that the file table on the disk is as the folders are. Needs an administrator's rights.
+pub fn open_volume(root: &Path) -> io::Result<std::fs::File> {
+    // Only a handle that may write can ask for it; it is closed before anything is read.
+    match open(root, true).and_then(|volume| std::fs::File::from(volume).sync_all()) {
+        // ERROR_WRITE_PROTECT: nothing of it waits to be written.
+        Err(error) if error.raw_os_error() != Some(19) => return Err(error),
+        _ => {}
+    }
+    Ok(open(root, false)?.into())
+}
+
 /// One control call with a fixed input and output.
 fn control<I, O>(
     handle: &OwnedHandle,

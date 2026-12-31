@@ -341,7 +341,9 @@ bool elevate(const QString &exe, const QStringList &arguments, bool hidden, QStr
     return false;
 }
 
-Backend::Backend() : m_socket(Prefix + QUuid::createUuid().toString(QUuid::WithoutBraces)) {}
+Backend::Backend() : m_socket(Prefix + QUuid::createUuid().toString(QUuid::WithoutBraces)) {
+    QObject::connect(&m_process, &QProcess::readyReadStandardError, &m_process, [this] { readErrors(); });
+}
 
 Backend::~Backend() { stop(); }
 
@@ -353,8 +355,20 @@ void Backend::stop() {
     m_process.waitForFinished(2000);
 }
 
+void Backend::readErrors() {
+    // Until it is ready, `start` reads them: they are why it did not start.
+    if (!m_ready) return;
+    m_process.setReadChannel(QProcess::StandardError);
+    while (m_process.canReadLine()) {
+        const QString line = QString::fromUtf8(m_process.readLine()).trimmed(), start = QStringLiteral("everywhere: ");
+        if (unread && line.startsWith(start + QLatin1String("cannot index "))) unread(line.mid(start.size()));
+    }
+    m_process.setReadChannel(QProcess::StandardOutput);
+}
+
 bool Backend::start(Mode mode, const QString &folder, QString *error) {
     stop();
+    m_ready = false;
     const QString exe = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("everywhered.exe"));
     QStringList arguments;
     switch (mode) {
@@ -379,11 +393,11 @@ bool Backend::start(Mode mode, const QString &folder, QString *error) {
         waited.start();
         while (m_process.state() == QProcess::Running && waited.elapsed() < 15000) {
             while (m_process.canReadLine())
-                if (m_process.readLine().trimmed() == "ready") return true;
+                if (m_process.readLine().trimmed() == "ready") return m_ready = true;
             m_process.waitForReadyRead(static_cast<int>(qMax<qint64>(1, 15000 - waited.elapsed())));
         }
         while (m_process.canReadLine())
-            if (m_process.readLine().trimmed() == "ready") return true;
+            if (m_process.readLine().trimmed() == "ready") return m_ready = true;
     }
     const QString details = QString::fromUtf8(m_process.readAllStandardError()).trimmed();
     *error = details.isEmpty() ? m_process.errorString() : details;

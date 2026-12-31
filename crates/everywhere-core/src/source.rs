@@ -101,6 +101,47 @@ impl ReadAt for DirectFile {
     }
 }
 
+/// A mounted volume of Windows, which can only be read by whole sectors.
+#[cfg(windows)]
+#[derive(Debug)]
+pub struct VolumeFile {
+    file: File,
+    /// Ends the reading when set.
+    stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
+
+#[cfg(windows)]
+impl VolumeFile {
+    /// The largest sector there is.
+    const SECTOR: u64 = 4096;
+
+    pub fn open(root: &std::path::Path, options: &crate::WalkOptions) -> io::Result<Self> {
+        Ok(Self { file: everywhere_sys::open_volume(root)?, stop: options.stop.clone() })
+    }
+}
+
+#[cfg(windows)]
+impl ReadAt for VolumeFile {
+    fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
+        if self.stop.as_ref().is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed)) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "nobody waits for the index any more"));
+        }
+        let start = offset / Self::SECTOR * Self::SECTOR;
+        let end = offset
+            .checked_add(buf.len() as u64)
+            .and_then(|end| end.checked_next_multiple_of(Self::SECTOR))
+            .ok_or(io::ErrorKind::UnexpectedEof)?;
+        if start == offset && end - start == buf.len() as u64 {
+            return self.file.read_exact_at(buf, offset);
+        }
+        let mut whole = vec![0u8; (end - start) as usize];
+        self.file.read_exact_at(&mut whole, start)?;
+        let skip = (offset - start) as usize;
+        buf.copy_from_slice(&whole[skip..skip + buf.len()]);
+        Ok(())
+    }
+}
+
 impl ReadAt for [u8] {
     fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
         let start = usize::try_from(offset).map_err(|_| io::ErrorKind::UnexpectedEof)?;

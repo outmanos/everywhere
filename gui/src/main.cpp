@@ -751,6 +751,7 @@ int main(int argc, char **argv) {
     }
     MainWindow window(socket);
 #ifdef Q_OS_WIN
+    if (standalone) standalone->unread = [&window](const QString &what) { window.showMessage(what); };
     // Programs written for Everything (Start11 among them) find it by a window and ask it through window messages.
     // Off unless the Options checkbox (or the switch) asks, and it never takes the name of a running Everything.
     // The instance name is for a copy running beside an Everything that keeps the default name.

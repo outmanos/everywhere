@@ -1779,20 +1779,25 @@ impl IndexBuilder {
 
     pub fn with_capacity(entries: usize, name_bytes: usize) -> Self {
         let mut b = Self::new();
-        b.idx.names.reserve(name_bytes);
-        b.idx.name_off.reserve(entries);
-        b.idx.parent.reserve(entries);
-        b.idx.size.reserve(entries);
-        b.idx.mtime.reserve(entries);
-        b.idx.created.reserve(entries);
-        b.idx.accessed.reserve(entries);
-        b.idx.changed.reserve(entries);
-        b.idx.attrs.reserve(entries);
-        b.idx.recent.reserve(entries);
-        b.idx.flags.reserve(entries);
-        b.idx.perm.reserve(entries);
-        b.idx.acl.reserve(entries);
+        b.reserve(entries, name_bytes);
         b
+    }
+
+    fn reserve(&mut self, entries: usize, name_bytes: usize) {
+        let b = self;
+        b.idx.names.reserve_exact(name_bytes);
+        b.idx.name_off.reserve_exact(entries);
+        b.idx.parent.reserve_exact(entries);
+        b.idx.size.reserve_exact(entries);
+        b.idx.mtime.reserve_exact(entries);
+        b.idx.created.reserve_exact(entries);
+        b.idx.accessed.reserve_exact(entries);
+        b.idx.changed.reserve_exact(entries);
+        b.idx.attrs.reserve_exact(entries);
+        b.idx.recent.reserve_exact(entries);
+        b.idx.flags.reserve_exact(entries);
+        b.idx.perm.reserve_exact(entries);
+        b.idx.acl.reserve_exact(entries);
     }
 
     /// For a walk, which gives each entry its number before it is added: none is refused for the length of its path. Those
@@ -1801,6 +1806,69 @@ impl IndexBuilder {
         self.checked = true;
         self.idx.long_paths = long_paths;
         self
+    }
+
+    /// Puts `parts` one after another in one index, each keeping its roots: the names, sizes, dates, attributes and
+    /// permissions, not the access lists nor what is known of volumes.
+    pub fn join_copied(parts: &[Index]) -> Result<Index, PushError> {
+        let mut all = Self::with_capacity(
+            parts.iter().map(Index::len).sum(),
+            parts.iter().map(|part| part.names.len()).sum(),
+        );
+        parts.iter().try_for_each(|part| all.add_part(part))?;
+        Ok(all.build())
+    }
+
+    /// The same with parts that are not needed any more: the others are added to the first, which is not copied, and each
+    /// is freed as soon as it is in. The drives can have gigabytes of names.
+    pub fn join(mut parts: Vec<Index>) -> Result<Index, PushError> {
+        let plain = |i: &Index| {
+            i.omitted == 0
+                && i.acls.is_empty()
+                && i.lists.is_empty()
+                && i.network.is_empty()
+                && i.volume_labels.is_empty()
+                && i.reach.is_none()
+                && i.children.is_none()
+                && i.name_off.len() == i.len() + 1
+        };
+        if !parts.first().is_some_and(plain) {
+            return Self::join_copied(&parts);
+        }
+        let rest = parts.split_off(1);
+        let mut all = Self::edit(parts.remove(0));
+        // The folded names are made anew at the end.
+        all.keep_folds = false;
+        all.idx.names_folded = Vec::new();
+        all.idx.fold_off = None;
+        all.idx.away = std::sync::Arc::default();
+        all.reserve(rest.iter().map(Index::len).sum(), rest.iter().map(|part| part.names.len()).sum());
+        for part in rest {
+            all.add_part(&part)?;
+        }
+        Ok(all.build())
+    }
+
+    fn add_part(&mut self, part: &Index) -> Result<(), PushError> {
+        let base = self.len() as u32;
+        // Each drive's own paths were seen to when it was read.
+        self.idx.long_paths += part.long_paths;
+        let checked = std::mem::replace(&mut self.checked, true);
+        for id in 0..part.len() as u32 {
+            let (size, mtime) = part.stored_size_mtime(id);
+            let parent = part.parent(id).map_or(NO_PARENT, |parent| parent + base);
+            self.push_full(
+                part.name(id),
+                parent,
+                size,
+                mtime,
+                part.flags(id),
+                part.perm(id),
+                part.stamps(id),
+            )?;
+        }
+        self.checked = checked;
+        Ok(())
     }
 
     /// Reopens a built index for changes.
@@ -2154,6 +2222,37 @@ impl IndexBuilder {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn parts_joined_in_place_are_as_parts_copied() {
+        let drive = |root: &str, names: &[&str]| {
+            let mut b = IndexBuilder::new();
+            let stamps = Stamps { created: 5, accessed: 6, changed: 7, attrs: 0x20, recent: 8 };
+            let top = b.push_full(root.as_bytes(), NO_PARENT, 0, 1, FLAG_DIR, Perm::OPEN, stamps).unwrap();
+            let folder = b.push_full(b"Folder", top, 0, 2, FLAG_DIR, Perm::OPEN, stamps).unwrap();
+            for (i, name) in names.iter().enumerate() {
+                b.push_full(name.as_bytes(), folder, i as u64, 3, 0, Perm::OPEN, stamps).unwrap();
+            }
+            b.build()
+        };
+        let parts =
+            || vec![drive("C:/", &["A.txt", "\u{130}x"]), drive("D:/", &[]), drive("E:/", &["\u{c4}B"])];
+        let bytes = |index: &Index| {
+            let mut out = Vec::new();
+            index.write_index(&mut out).unwrap();
+            out
+        };
+        let (joined, copied) =
+            (IndexBuilder::join(parts()).unwrap(), IndexBuilder::join_copied(&parts()).unwrap());
+        assert_eq!(joined.len(), 9);
+        assert_eq!(bytes(&joined), bytes(&copied));
+        assert_eq!((&joined.names_folded, &joined.fold_off), (&copied.names_folded, &copied.fold_off));
+        assert_eq!(IndexBuilder::join(Vec::new()).unwrap().len(), 0);
+        // One that left something out is copied, so that nothing is missing for the others.
+        let mut first = parts();
+        first[0].omit(crate::omit::CREATED);
+        assert_eq!(IndexBuilder::join(first).unwrap().stamps(8).created, 5);
+    }
+
     /// An index that keeps its entries by folder and name ends every batch of changes as one that does not.
     #[test]
     fn changes_give_the_same_index_with_and_without_the_table() {

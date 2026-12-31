@@ -51,6 +51,16 @@ unsafe extern "system" {
     ) -> RawHandle;
     fn ConnectNamedPipe(pipe: RawHandle, overlapped: *mut c_void) -> i32;
     fn GetNamedPipeServerProcessId(pipe: RawHandle, pid: *mut u32) -> i32;
+    fn GetNamedPipeClientSessionId(pipe: RawHandle, session: *mut u32) -> i32;
+    fn ProcessIdToSessionId(process_id: u32, session: *mut u32) -> i32;
+    fn PeekNamedPipe(
+        pipe: RawHandle,
+        buffer: *mut c_void,
+        size: u32,
+        read: *mut u32,
+        available: *mut u32,
+        left: *mut u32,
+    ) -> i32;
     fn SetNamedPipeHandleState(
         pipe: RawHandle,
         mode: *const u32,
@@ -165,6 +175,7 @@ fn logon_sid(token: &OwnedHandle) -> io::Result<String> {
 #[derive(Debug)]
 pub struct LocalPipe {
     name: Vec<u16>,
+    buffer: u32,
     descriptor: *mut c_void,
 }
 
@@ -194,7 +205,11 @@ impl LocalPipe {
     /// Broker requests are scanned under each client's impersonation token.
     pub fn broker(name: &str) -> io::Result<Self> {
         // Read/write data, read attributes and synchronize, excluding FILE_CREATE_PIPE_INSTANCE.
-        Self::with_access(name, "D:P(A;;GA;;;SY)(A;;GA;;;LS)(A;;GA;;;BA)(A;;0x00100083;;;AU)S:(ML;;NW;;;ME)")
+        let access = "D:P(A;;GA;;;SY)(A;;GA;;;LS)(A;;GA;;;BA)(A;;0x00100083;;;AU)S:(ML;;NW;;;ME)";
+        // Whole indexes go through it, some of gigabytes.
+        let mut pipe = Self::with_access(name, access)?;
+        pipe.buffer = 1 << 20;
+        Ok(pipe)
     }
 
     fn with_access(name: &str, access: &str) -> io::Result<Self> {
@@ -215,7 +230,7 @@ impl LocalPipe {
         {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self { name: wide(&format!(r"\\.\pipe\{name}")), descriptor })
+        Ok(Self { name: wide(&format!(r"\\.\pipe\{name}")), buffer: 65536, descriptor })
     }
 
     pub fn listen(&self, first: bool) -> io::Result<File> {
@@ -232,7 +247,7 @@ impl LocalPipe {
                 access,
                 PIPE_REJECT_REMOTE_CLIENTS,
                 32,
-                65536,
+                self.buffer,
                 65536,
                 0,
                 &attributes,
@@ -321,6 +336,25 @@ pub fn as_pipe_client<T>(pipe: &File, run: impl FnOnce() -> io::Result<T>) -> io
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "indexing requires local impersonation"));
     }
     run()
+}
+
+/// Whether the client of a server's pipe is of the same Windows session as this process: the same person at the same desk,
+/// also when an administrator's account was given for this process.
+pub fn pipe_client_is_here(pipe: &File) -> bool {
+    let (mut client, mut own) = (0, 0);
+    // SAFETY: the pipe is a live server handle, and both numbers are writable.
+    unsafe {
+        GetNamedPipeClientSessionId(pipe.as_raw_handle(), &mut client) != 0
+            && ProcessIdToSessionId(std::process::id(), &mut own) != 0
+            && client == own
+    }
+}
+
+/// Whether the other end of a pipe is closed. Reading cannot tell: a pipe that does not block and is empty looks the same.
+pub fn pipe_is_closed(pipe: &File) -> bool {
+    let none = null_mut();
+    // SAFETY: pipe is a live pipe handle; without a buffer its size is 0, and the counts are optional.
+    unsafe { PeekNamedPipe(pipe.as_raw_handle(), none, 0, null_mut(), null_mut(), null_mut()) == 0 }
 }
 
 /// Lets the service poll for clients and enforce local byte stream IO deadlines.

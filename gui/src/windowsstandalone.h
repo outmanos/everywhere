@@ -2,6 +2,7 @@
 
 #include <QProcess>
 #include <QStringList>
+#include <functional>
 
 namespace WindowsStandalone {
 #ifdef Q_OS_WIN
@@ -54,9 +55,13 @@ public:
     bool start(Mode mode, const QString &folder, QString *error);
     /// Stops the indexing process this window owns.
     void stop();
+    /// Told of a drive or folder that could not be read, once the process runs.
+    std::function<void(const QString &)> unread;
 
 private:
+    void readErrors();
     QString m_socket;
+    bool m_ready = false;
     QProcess m_process;
 };
 }

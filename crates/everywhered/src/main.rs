@@ -65,6 +65,26 @@ fn main() -> std::process::ExitCode {
             Some(pipe) if args.next().is_none() => windows_index::helper(&pipe),
             _ => Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "expected an indexing pipe name")),
         },
+        // For the installer and the uninstaller (packaging/windows/everywhere.iss).
+        Some("--window-runs") => match args.next() {
+            Some(folder) => match everywhere_sys::window_runs_from(folder.as_ref()) {
+                Ok(true) => return std::process::ExitCode::from(10),
+                other => other.map(|_| ()),
+            },
+            None => Err(std::io::ErrorKind::InvalidInput.into()),
+        },
+        Some("--close-programs") => match args.next() {
+            // A service that runs goes on; one that was told to stop is waited for.
+            Some(folder) => {
+                everywhere_sys::close_programs_in(folder.as_ref(), everywhere_sys::index_service_pid().ok())
+            }
+            None => Err(std::io::ErrorKind::InvalidInput.into()),
+        },
+        Some("--desktop-user") => match everywhere_sys::runs_as_desktop_user() {
+            true => return std::process::ExitCode::from(10),
+            false => Ok(()),
+        },
+        Some("--remove-data") => args.try_for_each(|folder| remove_data(folder.as_ref())),
         Some(mode) => {
             // Names sort by Windows' own weights, as in Everything.
             everywhere_core::set_char_weights(&everywhere_sys::sort_weights, &everywhere_sys::fold_digits);
@@ -78,6 +98,58 @@ fn main() -> std::process::ExitCode {
             eprintln!("everywhered: {error}");
             std::process::ExitCode::FAILURE
         }
+    }
+}
+
+/// Removes a folder of settings or data for the uninstaller: only one with the program's name, and nothing that a link
+/// in it leads to. A folder that is a link itself stays: somebody keeps it elsewhere.
+#[cfg(windows)]
+fn remove_data(folder: &std::path::Path) -> std::io::Result<()> {
+    let refused = |why: &str| std::io::Error::other(format!("{} {why}", folder.display()));
+    if !folder.is_absolute()
+        || !folder.file_name().is_some_and(|name| name.eq_ignore_ascii_case("Everywhere"))
+    {
+        return Err(refused("is not a folder of Everywhere's settings or data"));
+    }
+    match std::fs::symlink_metadata(folder) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+        Ok(found) if !found.is_dir() => Err(refused("is a link or a file")),
+        Ok(_) => std::fs::remove_dir_all(folder),
+    }
+}
+
+#[cfg(all(windows, test))]
+mod data_tests {
+    /// The uninstaller's "Remove": what a junction in the folder leads to survives, and nothing but the folder goes.
+    #[test]
+    fn removing_the_data_follows_no_junction() {
+        let root = std::env::temp_dir().join(format!("everywhere-remove-{}", std::process::id()));
+        let (data, target) = (root.join("Everywhere"), root.join("target"));
+        for folder in [data.join("deep"), target.clone()] {
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("file.txt"), "x").unwrap();
+        }
+        let junction = |link: &std::path::Path| {
+            let made = std::process::Command::new("cmd")
+                .arg("/c")
+                .arg("mklink")
+                .arg("/J")
+                .arg(link)
+                .arg(&target)
+                .output();
+            assert!(made.unwrap().status.success());
+        };
+        junction(&data.join("deep").join("link"));
+        super::remove_data(&target).unwrap_err();
+        super::remove_data(&data).unwrap();
+        assert!(!data.exists() && target.join("file.txt").exists());
+        super::remove_data(&data).unwrap();
+        junction(&data);
+        super::remove_data(&data).unwrap_err();
+        assert!(target.join("file.txt").exists());
+        std::fs::remove_dir(&data).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
 

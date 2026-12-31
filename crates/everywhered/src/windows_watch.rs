@@ -149,6 +149,13 @@ fn follow(state: Arc<FolderIndex>, root: PathBuf, drive: String, from: Position)
                 std::thread::sleep(Duration::from_secs(2));
                 continue;
             }
+            // It ended: what it read stays, and what this process may see goes on being followed.
+            Err(error) if state.has_helper() => {
+                eprintln!(
+                    "everywhere: the indexing process does not answer for {drive}: {error}; watching the folders instead"
+                );
+                return run(state, root);
+            }
             other => {
                 eprintln!(
                     "everywhere: the USN journal of {drive} changed ({other:?}); watching the folders instead"
@@ -307,6 +314,11 @@ fn changes_for(action: u32, path: &Path, listed: &mut HashMap<PathBuf, bool>) ->
             let reparse = metadata.file_attributes() & 0x400 != 0;
             read_tree = metadata.is_dir() && !reparse && matches!(action, ADDED | RENAMED_TO);
         }
+        // In a folder this user cannot list: the index may have it from the file table, and it is not known to be gone.
+        Err(error)
+            if error.kind() == std::io::ErrorKind::PermissionDenied
+                && !matches!(action, REMOVED | RENAMED_FROM)
+                && !parent_listed(path, listed) => {}
         Err(_) => changes.push(Change::Remove { path: index_path(path) }),
     }
     if read_tree && let Ok((tree, _)) = everywhere_core::walk(path, &WalkOptions::default()) {
