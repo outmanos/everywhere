@@ -87,8 +87,11 @@ struct Searched {
     made: i64,
 }
 
+/// The index a scan replaced, and since when.
+type Replaced = (Instant, Arc<Snapshot>);
+
 /// How long the index from before a scan stays for the lists shown from it.
-const REPLACED_KEPT: Duration = Duration::from_secs(20);
+const REPLACED_KEPT: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 20 });
 
 /// A property's fast sort: the records' generation and the snapshot version it was made at, and the order.
 type PropOrder = (u64, u64, Vec<u32>);
@@ -130,7 +133,7 @@ pub(crate) struct FolderIndex {
     current: RwLock<Arc<Snapshot>>,
     /// The index a scan replaced, and since when, for the lists still shown from it: the window sends its selection by
     /// places in them before it searches again, which it does within seconds (`REPLACED_KEPT`).
-    replaced: Mutex<Option<(Instant, Arc<Snapshot>)>>,
+    replaced: Arc<Mutex<Option<Replaced>>>,
     /// The connections there are, for `Request::Cancel`.
     connections: Mutex<Vec<std::sync::Weak<Stop>>>,
     scanning: AtomicBool,
@@ -315,7 +318,7 @@ impl FolderIndex {
             journaled_early: Mutex::new(std::collections::HashSet::new()),
             renames: Mutex::new(Vec::new()),
             live_lock: Mutex::new(()),
-            replaced: Mutex::new(None),
+            replaced: Arc::default(),
             changes: Mutex::new(ChangeLog::default()),
             props_looked: Mutex::new(None),
             rest_until: Mutex::new(None),
@@ -1836,19 +1839,23 @@ impl FolderIndex {
         }
     }
 
-    /// Keeps the index a scan replaced for a while.
+    /// Keeps the index a scan replaced for a while, so that the lists shown from it can move on. It goes by itself: a
+    /// backend whose window is in the tray may not be asked anything for hours.
     fn keep_replaced(&self, old: Arc<Snapshot>) {
-        if old.index.is_some() {
-            *self.replaced.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), old));
+        if old.index.is_none() {
+            return;
         }
-    }
-
-    /// Lets go of the index a scan replaced once the lists had time to move on. A window asks something each second.
-    fn forget_replaced(&self) {
-        let mut replaced = self.replaced.lock().unwrap_or_else(|e| e.into_inner());
-        if replaced.as_ref().is_some_and(|(since, _)| since.elapsed() > REPLACED_KEPT) {
-            *replaced = None;
-        }
+        *self.replaced.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), old));
+        let replaced = Arc::clone(&self.replaced);
+        std::thread::spawn(move || {
+            std::thread::sleep(REPLACED_KEPT);
+            // Not one that was put there since, which has a thread of its own.
+            let gone = replaced
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take_if(|(since, _)| since.elapsed() >= REPLACED_KEPT);
+            drop(gone);
+        });
     }
 
     /// Changes the current snapshot. In place, once no search looks at it: that takes milliseconds, and there is one index
@@ -2739,7 +2746,6 @@ impl Session {
         // A cancel is for what was under way when it came.
         self.stop.asked.store(false, Ordering::Release);
         self.stop.enter(PHASE_QUERYING, 0);
-        state.forget_replaced();
         if !self.known {
             self.known = true;
             let mut connections = state.connections.lock().unwrap_or_else(|e| e.into_inner());
@@ -6481,6 +6487,27 @@ f: network
     /// A page of the list the window holds must not adopt a newer index snapshot: the window sends
     /// the selection as positions of the list it shows, and a new snapshot gives those positions
     /// other files. The refresh that follows a change asks for the new list explicitly.
+    #[test]
+    fn a_replaced_index_goes_without_being_asked_anything() {
+        let root =
+            std::env::temp_dir().join(format!("everywhere-standalone-replaced-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.txt"), b"x").unwrap();
+        let state = folder_index(Some(root.clone()), None);
+        state.rescan();
+        wait_for_scan(&state);
+        let first = Arc::downgrade(&state.current.read().unwrap());
+        state.rescan();
+        wait_for_scan(&state);
+        assert!(first.upgrade().is_some(), "kept for the lists shown from it");
+        let started = Instant::now();
+        while first.upgrade().is_some() {
+            assert!(started.elapsed() < REPLACED_KEPT * 3, "and gone after a while");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn a_page_keeps_the_list_a_selection_was_made_on() {
         let root = std::env::temp_dir().join(format!(
