@@ -401,10 +401,14 @@ impl FolderIndex {
         {
             let _ = std::fs::remove_file(file);
         }
-        if let Some(file) = rules_file.as_ref().filter(|_| self.save_db)
-            && let Err(error) = savefile::save(file, |out| out.write_all(signature.as_bytes()))
-        {
-            eprintln!("everywhere: could not save the property settings: {error}");
+        if let Some(file) = rules_file.as_ref().filter(|_| self.save_db) {
+            // At the very first start nothing has made the folder yet.
+            if let Some(folder) = file.parent() {
+                let _ = std::fs::create_dir_all(folder);
+            }
+            if let Err(error) = savefile::save(file, |out| out.write_all(signature.as_bytes())) {
+                eprintln!("everywhere: could not save the property settings: {error}");
+            }
         }
         *kept = Some(signature);
         *self.prop_sources.write().unwrap_or_else(|e| e.into_inner()) =
@@ -5569,6 +5573,20 @@ f: network
         assert_eq!(names("audio-sample-rate:22050"), ["low.wav"], "a changed file is read again");
         assert!(names("audio-sample-rate:8000").is_empty());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_first_start_saves_the_property_settings() {
+        let base = std::env::temp_dir().join(format!("everywhere-props-first-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let data = base.join("not").join("there");
+        let state = folder_index(Some(base.clone()), Some(data.join("index-test")));
+        state.set_property_rules(local::PropSettings::default());
+        let saved = std::fs::read_dir(&data)
+            .unwrap()
+            .any(|file| file.unwrap().file_name().to_string_lossy().ends_with(".rules"));
+        assert!(saved, "in a folder that was not there");
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]
