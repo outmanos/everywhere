@@ -227,9 +227,6 @@ public:
     bool update();
     bool isLoading() const { return m_searching || !m_pending.isEmpty() || m_inflight >= 0; }
 
-    // The view hid a row of the list: what `applyUpdate` may do with it then.
-    void noteHiddenRow() { m_rowsWereHidden = true; }
-
 signals:
     // Files were dropped on a row: copy (or move) these into this folder.
     // `explicitChoice`: a key (Shift or Ctrl) was held, so move or copy is what the user asked for.
@@ -349,7 +346,6 @@ private:
     QString m_fileListName;
     bool m_fileListIcons = false, m_fileListThumbnails = false;
     mutable bool m_wasLoading = false;
-    bool m_rowsWereHidden = false;
     mutable QHash<int, int> m_retries;  // failed tries of each page since the last search
     void noteLoading() const;
     // What is wanted now does not wait for hashes: the request for those is stopped, and made again later.

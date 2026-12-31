@@ -22,6 +22,7 @@
 #include "behavior.h"
 #include "protocol.h"
 #include "resultmodel.h"
+#include "slowreads.h"
 #include "resultsexport.h"
 
 class OptionsDialog;
@@ -557,7 +558,6 @@ private slots:
     // The list was brought up to date, which took this long: the next look waits accordingly.
     void noteFollowed(qint64 milliseconds);
     void refreshAsSelected();
-    void showHiddenRows();
     void onRowsMoving(const ev::Update &update, const QVector<quint32> &places);
     void onSearchFinished(bool ok, const QString &error, qint64 milliseconds);
     // An update of the list in place (ResultModel::update) ended; one that failed is followed by a search.
@@ -617,11 +617,10 @@ private:
     void setFrameWindowFlag(Qt::WindowType flag, bool on);
 #ifdef Q_OS_WIN
     void applySnapFrame();
+    void lookForMissing();
 #endif
     void extendSelectionTo(int row, bool add);
     void showColumnMenu(const QPoint &at);
-    Q_INVOKABLE void hideMissingRows();
-    static bool isGone(const QString &path);
     void connectEtpDialog();
     void setFindDuplicates(const QString &property);
     // Tells the model whether any media column is visible; true if that changed.
@@ -961,4 +960,9 @@ private:
     QElapsedTimer m_lastRefresh;
     QElapsedTimer m_followed;
     qint64 m_followRest = 0;
+#ifdef Q_OS_WIN
+    SlowReads m_missingReads{2};
+    QSet<QString> m_missingAsked;  // the drives being asked
+    QElapsedTimer m_missingLooked;
+#endif
 };

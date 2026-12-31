@@ -1237,7 +1237,7 @@ void section81(WindowTestContext &ctx) {
     check(Files::fromUrl(Files::url(text(odd))) == text(odd) && Files::url(text(odd)).toEncoded().endsWith("%E9.txt") && Files::fromUrl(Files::url(text(mark))) == text(mark),
           "its address has the bytes of the name");
 
-    // The list: all three are found, and stay in it when the window looks for files that are gone.
+    // The list: all three are found.
     const auto rows = [&](const QString &query, int want) {
         for (int i = 0; i < 100; ++i) {
             ctx.settle([&] { window.setQuery(query); window.runSearch(); });
@@ -1259,10 +1259,6 @@ void section81(WindowTestContext &ctx) {
     check(rows(all, 3) && rows(QString::fromUtf8(tag) + QStringLiteral("*.txt"), 3) && rows(QString::fromUtf8(tag) + QStringLiteral("?.txt"), 3), "a search with * or ? finds it");
     rows(all, 3);
     window.show();
-    QMetaObject::invokeMethod(&window, "hideMissingRows");
-    int hidden = 0;
-    for (int i = 0; i < ctx.model->rowCount(); ++i) hidden += ctx.view->isRowHidden(i);
-    check(hidden == 0, "it is not taken for a file that is gone");
 
     // Opened, with its folder, and given to a program.
     OpenedUrls opened;

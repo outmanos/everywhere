@@ -252,9 +252,6 @@ bool ResultModel::applyUpdate(const ev::Update &u) {
         u.rows.size() != inserted + updated)
         return false;
     if (removed == 0 && inserted == 0 && updated == 0) return true;
-    // Once a row was hidden, Qt keeps an entry for each row, and moves them all for each range that is taken out: half a
-    // minute when a big folder in the list is deleted. A search in place takes them out at once.
-    if (m_rowsWereHidden && quint64(u.removed.size()) * m_total > 50'000'000) return false;
     QVector<quint32> sent;  // the positions of the rows the service sent, in ascending order
     for (const ev::Ranges *ranges : {&u.inserted, &u.updated})
         for (const auto &r : *ranges)
@@ -349,7 +346,6 @@ bool ResultModel::seedSnapshot(const ResultModel &source) {
     if (&source == this || source.isRemote() || isRemote() ||
         source.m_fileListName != m_fileListName) return false;
     ++m_requested;  // Old worker replies cannot overwrite the displayed snapshot.
-    m_rowsWereHidden = false;
     beginResetModel();
     m_generation = m_requested.load();
     m_total = source.m_total;
@@ -463,7 +459,6 @@ void ResultModel::onSearched(quint64 generation, bool ok, const QString &error, 
         return;
     }
     m_lastInPlace = false;
-    m_rowsWereHidden = false;
     beginResetModel();
     m_dirty.clear();
     m_generation = generation;

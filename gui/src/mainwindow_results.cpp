@@ -443,7 +443,6 @@ void MainWindow::onSearchFinished(bool ok, const QString &error, qint64 millisec
     m_selectionComing = false;
     hideProgress();
     // Rows hidden for files that are gone were only a stand-in until the new results arrived.
-    if (ok) showHiddenRows();
 #ifdef Q_OS_WIN
     if (m_selectFirstPending && ok) {
         m_selectFirstPending = false;
@@ -959,48 +958,46 @@ void MainWindow::refreshIfChanged() {
     m_model->pollStatus();
 }
 
-// Files deleted outside the window are known to the service at once, but the window learns of the change only
-// when it polls the index version. Hide the loaded visible rows whose file is gone before the search is run
-// again, so a deletion in a massive result does not wait for the whole re-query to be seen.
-void MainWindow::hideMissingRows() {
-    if (!m_view || m_view->isHidden() || m_model->rowCount() == 0) return;
-    const int top = m_view->rowAt(0);
-    const int bottom = m_view->rowAt(m_view->viewport()->height() - 1);
-    const int first = top < 0 ? 0 : top;
-    const int last = bottom < 0 ? m_model->rowCount() - 1 : bottom;
 #ifdef Q_OS_WIN
-    // The window's own backend is told too: a file removed in a folder the user cannot list (a package uninstalled
-    // from WindowsApps) is left out of the journal it follows, and the search again would bring the row back.
-    const bool tell = WindowsStandalone::ownsSocket(m_socketPath);
-#endif
-    for (int row = first; row <= last && row < m_model->rowCount(); ++row) {
-        const ev::Row *entry = m_model->loadedRow(row);
-        if (!entry) continue;
-        const QString path = ev::decodePath(entry->path);
-        if (!isGone(path)) continue;
-        m_view->setRowHidden(row, true);
-        m_model->noteHiddenRow();
-#ifdef Q_OS_WIN
-        QString ignored;
-        if (tell) ev::Client::rescanMount(m_socketPath, ev::encodePath(path), &ignored);
-#endif
-    }
-}
-
-// Whether the file system says there is no such file. A file the user may not look at (another account's Recycle Bin)
-// is there: hiding it until the new list came made such rows blink at every change of the index.
-bool MainWindow::isGone(const QString &path) {
-#ifdef Q_OS_WIN
-    // (std::filesystem in MinGW reports "access denied" as "not found".)
+// Whether the file system says there is no such file; not of one the user may not look at (another account's Recycle Bin).
+// (std::filesystem in MinGW reports "access denied" as "not found".)
+static bool isGone(const QString &path) {
     const std::wstring wide = QDir::toNativeSeparators(path).toStdWString();
     if (GetFileAttributesW(wide.c_str()) != INVALID_FILE_ATTRIBUTES) return false;
     const DWORD error = GetLastError();
     return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
-#else
-    struct stat info;
-    return ::lstat(ev::encodePath(path).constData(), &info) != 0 && (errno == ENOENT || errno == ENOTDIR);
-#endif
 }
+
+// A file removed in a folder the user cannot list (a package uninstalled from WindowsApps) is left out of the journal the
+// window's own backend follows: it is told of those among the rows on screen, and the list follows as for any change. The
+// disk is asked in threads of their own, a drive at a time: one that sleeps or is busy must not hold up the window.
+void MainWindow::lookForMissing() {
+    if (!m_view || m_view->isHidden() || m_model->rowCount() == 0 || !WindowsStandalone::ownsSocket(m_socketPath)) return;
+    if (m_missingLooked.isValid() && m_missingLooked.elapsed() < 2000) return;
+    m_missingLooked.start();
+    const int first = qMax(0, m_view->rowAt(0));
+    const int bottom = m_view->rowAt(m_view->viewport()->height() - 1);
+    const int last = bottom < 0 ? m_model->rowCount() - 1 : bottom;
+    QHash<QString, QStringList> drives;
+    for (int row = first; row <= last; ++row)
+        if (const ev::Row *entry = m_model->loadedRow(row); entry && entry->remoteUrl.isEmpty()) {
+            const QString path = ev::decodePath(entry->path);
+            drives[path.left(3).toLower()].append(path);
+        }
+    for (auto it = drives.cbegin(); it != drives.cend(); ++it) {
+        const QString drive = it.key();
+        if (m_missingAsked.contains(drive)) continue;
+        const bool begun = m_missingReads.start(it.value().first(), [paths = it.value(), socket = m_socketPath] {
+            QString ignored;
+            for (const QString &path : paths)
+                if (isGone(path)) ev::Client::rescanMount(socket, ev::encodePath(path), &ignored);
+        }, [owner = QPointer<MainWindow>(this), drive](bool) {
+            if (owner) owner->m_missingAsked.remove(drive);
+        });
+        if (begun) m_missingAsked.insert(drive);
+    }
+}
+#endif
 
 void MainWindow::setUpdateMode(int mode) {
     m_updateMode = mode;
@@ -1047,7 +1044,9 @@ void MainWindow::onStatusPolled(bool ok, const QString &error, quint64 version) 
     }
     // Not while the list is being scrolled: the search would hold up the pages the scrolling asks for (they go over the
     // same connection), and the rows would be missing for as long as it takes. The next look, a second on, tries again.
-    if (m_serviceDown || version != m_model->version()) hideMissingRows();
+#ifdef Q_OS_WIN
+    if (version != m_model->version()) lookForMissing();
+#endif
     if (scrollingNow() && !m_serviceDown) return;
     // Files change all the time on a whole drive: the list follows them at most every few times as long as the last
     // search took, so a broad list does not keep the service busy.
@@ -1078,17 +1077,8 @@ void MainWindow::onStatusPolled(bool ok, const QString &error, quint64 version) 
     }
 }
 
-void MainWindow::showHiddenRows() {
-    if (!m_view->verticalHeader()->sectionsHidden()) return;
-    for (int row = 0; row < m_model->rowCount(); ++row)
-        if (m_view->isRowHidden(row)) m_view->setRowHidden(row, false);
-}
-
 void MainWindow::onRowsMoving(const ev::Update &update, const QVector<quint32> &places) {
     m_rowsMoving = true;
-    // Rows hidden for files that are gone were only a stand-in until the update came. Now, not after it: while one
-    // is hidden Qt goes through the whole list for each range that is taken out.
-    showHiddenRows();
     m_selectionMoving = !update.removed.isEmpty() && !update.inserted.isEmpty() && !m_selectionBefore.isEmpty() && selectedRanges() == m_selectionBefore;
     // What was selected while the update was out the service does not know of: the window finds it again itself.
     m_moving.clear();
