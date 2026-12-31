@@ -74,6 +74,7 @@ pwsh -File ci/windows-folder-smoke.ps1 -BinaryDirectory stage
 | `crates/everywhere-dev` | Development tools |
 | `gui/` | The Qt 6 app and its tests |
 | `packaging/linux/` | Installer, systemd unit, desktop files |
+| `tools/bench/` | [Speed measurements](tools/bench/README.md) against other programs, and their results |
 
 ## Architecture
 

@@ -1,0 +1,144 @@
+{
+ "plocate_database_s": 1.53,
+ "runs": 15,
+ "inside": {
+  "everywhere": {
+   "ms": 237.8,
+   "min": 233.5,
+   "max": 256.0,
+   "results": 13677
+  },
+  "ripgrep": {
+   "ms": 92.7,
+   "min": 89.2,
+   "max": 121.1,
+   "results": 13677
+  },
+  "grep": {
+   "ms": 629.6,
+   "min": 369.7,
+   "max": 840.8,
+   "results": 13677
+  }
+ },
+ "searches": {
+  "A word in the name": {
+   "everywhere": {
+    "ms": 45.0,
+    "min": 43.5,
+    "max": 69.0,
+    "results": 12086
+   },
+   "plocate": {
+    "ms": 147.3,
+    "min": 136.9,
+    "max": 160.6,
+    "results": 12086
+   },
+   "fd": {
+    "ms": 185.8,
+    "min": 182.5,
+    "max": 205.7,
+    "results": 12086
+   },
+   "find": {
+    "ms": 1054.6,
+    "min": 1021.9,
+    "max": 1094.5,
+    "results": 12086
+   },
+   "ripgrep": {
+    "ms": 190.2,
+    "min": 181.2,
+    "max": 194.5,
+    "results": 10723
+   }
+  },
+  "A rare word": {
+   "everywhere": {
+    "ms": 2.9,
+    "min": 2.7,
+    "max": 3.8,
+    "results": 100
+   },
+   "plocate": {
+    "ms": 4.4,
+    "min": 4.2,
+    "max": 5.2,
+    "results": 100
+   },
+   "fd": {
+    "ms": 191.0,
+    "min": 187.0,
+    "max": 214.1,
+    "results": 100
+   },
+   "find": {
+    "ms": 1107.9,
+    "min": 1046.4,
+    "max": 1154.2,
+    "results": 100
+   },
+   "ripgrep": {
+    "ms": 180.5,
+    "min": 176.4,
+    "max": 188.3,
+    "results": 100
+   }
+  },
+  "One file type": {
+   "everywhere": {
+    "ms": 138.5,
+    "min": 134.0,
+    "max": 197.1,
+    "results": 41371
+   },
+   "plocate": {
+    "ms": 144.7,
+    "min": 137.5,
+    "max": 150.5,
+    "results": 41371
+   },
+   "fd": {
+    "ms": 219.2,
+    "min": 206.4,
+    "max": 238.9,
+    "results": 41371
+   },
+   "find": {
+    "ms": 1142.8,
+    "min": 1100.2,
+    "max": 1180.9,
+    "results": 41371
+   },
+   "ripgrep": {
+    "ms": 203.7,
+    "min": 197.7,
+    "max": 213.5,
+    "results": 41371
+   }
+  },
+  "Files over 10 MB": {
+   "everywhere": {
+    "ms": 3.1,
+    "min": 2.8,
+    "max": 3.5,
+    "results": 12
+   },
+   "plocate": null,
+   "fd": {
+    "ms": 447.0,
+    "min": 438.6,
+    "max": 487.1,
+    "results": 12
+   },
+   "find": {
+    "ms": 1319.6,
+    "min": 1280.4,
+    "max": 1389.8,
+    "results": 12
+   },
+   "ripgrep": null
+  }
+ }
+}
