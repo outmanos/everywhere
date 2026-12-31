@@ -57,8 +57,6 @@ const IID_IPROPERTYSTORE: Guid = Guid {
     data3: 0x4446,
     data4: [0x8d, 0x02, 0xcd, 0xba, 0x1d, 0xbd, 0xcf, 0x99],
 };
-const COINIT_MULTITHREADED: u32 = 0;
-const RPC_E_CHANGED_MODE: i32 = 0x8001_0106_u32 as i32;
 const GPS_DEFAULT: u32 = 0;
 const GPS_DELAYCREATION: u32 = 0x20;
 const VT_EMPTY: u16 = 0;
@@ -73,8 +71,7 @@ const PSTF_UTC: u32 = 0;
 
 #[link(name = "ole32", kind = "raw-dylib")]
 unsafe extern "system" {
-    fn CoInitializeEx(reserved: *mut c_void, flags: u32) -> i32;
-    fn CoUninitialize();
+    fn CoIncrementMTAUsage(cookie: *mut *mut c_void) -> i32;
     fn CoTaskMemFree(memory: *mut c_void);
     fn PropVariantClear(value: *mut PropVariant) -> i32;
 }
@@ -106,17 +103,16 @@ fn wide(text: &std::ffi::OsStr) -> Vec<u16> {
     text.encode_wide().chain(Some(0)).collect()
 }
 
-/// COM for the calling thread, entered once and left when the thread ends (multithreaded; a thread already in the
-/// other mode is used as it is).
-struct Com(bool);
-
-impl Drop for Com {
-    fn drop(&mut self) {
-        if self.0 {
-            // SAFETY: matches the successful CoInitializeEx of this thread.
-            unsafe { CoUninitialize() };
-        }
-    }
+/// COM (multithreaded) for every thread that has not chosen another kind, from the first use to the end of the process.
+/// No thread enters and leaves it by itself: what runs when a thread ends does so inside Windows' loader, where leaving
+/// COM may unload its libraries and crash.
+fn use_com() {
+    static COM: std::sync::Once = std::sync::Once::new();
+    COM.call_once(|| {
+        let mut cookie = std::ptr::null_mut();
+        // SAFETY: `cookie` is writable. It would only serve to end this, which nothing does.
+        unsafe { CoIncrementMTAUsage(&mut cookie) };
+    });
 }
 
 #[link(name = "shlwapi", kind = "raw-dylib")]
@@ -166,19 +162,11 @@ pub fn registered_content_type(ext: &[u8]) -> Option<&'static str> {
     answer
 }
 
-thread_local! {
-    static COM: Com = {
-        // SAFETY: no reserved pointer; balanced by CoUninitialize when the thread ends, if it succeeded.
-        let hr = unsafe { CoInitializeEx(std::ptr::null_mut(), COINIT_MULTITHREADED) };
-        Com(hr >= 0 && hr != RPC_E_CHANGED_MODE)
-    };
-}
-
 /// The shell property `name` (a canonical name such as `System.ComputerName`) of the file or folder at `path`; `None`
 /// when the name is unknown, the item cannot be opened, or the property is empty. `fast` delays opening the file until
 /// a property needs it, so the properties Windows keeps itself come without loading the handler of the file's type.
 pub fn shell_property(path: &Path, name: &str, fast: bool) -> Option<ShellValue> {
-    COM.with(|_| ());
+    use_com();
     let mut key = PropertyKey { fmtid: Guid { data1: 0, data2: 0, data3: 0, data4: [0; 8] }, pid: 0 };
     let name = wide(std::ffi::OsStr::new(name));
     // SAFETY: `name` is NUL-terminated; `key` is writable.
@@ -263,6 +251,22 @@ mod tests {
         assert_eq!(registered_content_type(b"txt"), Some("text/plain"));
         assert_eq!(registered_content_type(b"no-such-extension-here"), None);
         assert_eq!(registered_content_type(b""), None);
+    }
+
+    /// Threads that ask and end at once, one after the other and together (leaving COM as each ended crashed at times).
+    #[test]
+    fn threads_that_read_properties_come_and_go() {
+        let folder = std::env::temp_dir();
+        for _ in 0..25 {
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| {
+                        assert!(shell_property(&folder, "System.ItemNameDisplay", true).is_some());
+                        assert_eq!(registered_content_type(b"txt"), Some("text/plain"));
+                    });
+                }
+            });
+        }
     }
 
     #[test]
