@@ -28,7 +28,7 @@ build() {
 
   # The window; the KDE title bar module is built along with it when the KDE headers are there.
   mkdir -p target/gui
-  (cd target/gui && qmake6 ../../gui/everywhere-gui.pro && make)
+  (cd target/gui && qmake6 EVERYWHERE_PROFILE=release ../../gui/everywhere-gui.pro && make)
   # The interface translations (lrelease6 from qt6-tools).
   python3 -I gui/translations/build_catalogs.py --output target/gui/translations
 

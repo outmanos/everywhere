@@ -46,7 +46,7 @@ jobs:
       - run: cargo build --release --locked -p everywhered -p es
       - run: |
           mkdir -p target/gui && cd target/gui
-          qmake6 ../../gui/everywhere-gui.pro
+          qmake6 EVERYWHERE_PROFILE=release ../../gui/everywhere-gui.pro
           make -k -j"$(nproc)"
       - run: python3 -I gui/translations/build_catalogs.py --lrelease /usr/lib/qt6/bin/lrelease --output target/gui/translations
       - name: Assemble
@@ -232,7 +232,7 @@ jobs:
       - name: Build the window
         run: |
           mkdir -p target/gui && cd target/gui
-          qmake ../../gui/everywhere-gui.pro "CONFIG+=release" "CONFIG-=debug_and_release"
+          qmake ../../gui/everywhere-gui.pro EVERYWHERE_PROFILE=release "CONFIG+=release" "CONFIG-=debug_and_release"
           mingw32-make -k -j"$(nproc)"
       - name: Stage
         run: |
