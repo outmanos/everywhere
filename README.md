@@ -9,6 +9,8 @@
   <a href="https://github.com/outmanos/everywhere/actions/workflows/packages.yml"><img src="https://github.com/outmanos/everywhere/actions/workflows/packages.yml/badge.svg" alt="Packages"></a>
 </p>
 
+<p align="center"><img src="docs/screenshot.png" alt="The Everywhere window with the results for &quot;aurora&quot;, half in the dark theme and half in the light one"></p>
+
 Everywhere keeps an index of every local file system and answers searches as you type. It uses Everything's search language, so you can use the queries, command line switches and keyboard shortcuts you're already familiar with.
 
 > **This is early software!** It works and it's well-tested, but it definitely needs your input if I missed anything.
