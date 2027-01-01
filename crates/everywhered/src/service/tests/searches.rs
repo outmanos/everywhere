@@ -1307,6 +1307,60 @@ fn the_selection_is_found_when_the_index_is_replaced_during_the_search() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Who replaces the index holds it and waits for what is selected: a search that waits for the index must not keep that.
+#[test]
+fn a_search_that_waits_for_the_index_does_not_keep_the_selection() {
+    let mut b = IndexBuilder::new();
+    let root = b.push(b"/", NO_PARENT, 0, 0, FLAG_DIR).unwrap();
+    for i in 0..100 {
+        b.push(format!("file {i}.txt").as_bytes(), root, 1, 0, 0).unwrap();
+    }
+    let (state, dir) = state_for_test(b.build(), "selection-not-kept");
+    let caller: Caller = (1000, vec![1000]);
+    let mut held = None;
+    let search = |flags| Request::Search {
+        query: "regex:^file.*7\\.txt$".into(),
+        flags,
+        sort: SortKey::Modified.code(),
+        utc_offset: 0,
+        offset: 0,
+        limit: 10,
+        match_options: 0,
+    };
+    state.answer(search(FRESH), &caller, &mut held, &mut Limits::DEFAULT.clone());
+    state.answer(
+        Request::Selection { ranges: vec![(3, 5)] },
+        &caller,
+        &mut held,
+        &mut Limits::DEFAULT.clone(),
+    );
+    let selected = held.as_ref().unwrap().selected.clone();
+    std::thread::scope(|scope| {
+        // The search gets as far as what the caller may see, with an index it does not hold.
+        let stopped = lock(&state.visibility);
+        let searching = scope.spawn(|| {
+            state.answer(search(FRESH | KEEP_SELECTION), &caller, &mut held, &mut Limits::DEFAULT.clone())
+        });
+        let began = Instant::now();
+        while !lock(&state.lent).iter().any(|lent| lent.strong_count() > 0) {
+            assert!(began.elapsed() < Duration::from_secs(20), "the search holds the index");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let live = state.write();
+        drop(stopped);
+        // It goes on to the order, for which it waits for the index.
+        std::thread::sleep(Duration::from_millis(300));
+        let waits = !searching.is_finished();
+        let free = selected.try_lock().is_ok();
+        drop(live);
+        let Response::Results { selection, .. } = searching.join().unwrap() else { panic!("no results") };
+        assert!(waits, "the search did not wait for the index");
+        assert!(free, "the selection is locked by a search that waits");
+        assert_eq!(selection, [(3, 5)]);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A list is put in order only as far as rows were asked for. Rows that were shown stay at their places when others are
 /// fetched, and what is named by its place is what the caller sees there (#346).
 #[test]

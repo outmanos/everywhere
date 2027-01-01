@@ -344,18 +344,21 @@ impl State {
         }
         let Some(h) = held.as_mut() else { return Response::Error("no results".into()) };
         // Of another epoch when the index was replaced while this search looked at the one before: `answer_with` asks again.
-        let selected = h.selected.clone();
-        let selected = lock(&selected);
-        let selected = (selected.epoch == epoch && !selected.ids.is_empty()).then_some(&selected.ids);
+        // It is not kept locked while the list is put in order, which may wait for the live index: who replaces that one holds
+        // it and waits for what is selected.
+        let held_selection = h.selected.clone();
+        let usable = |selected: &Selected| selected.epoch == epoch && !selected.ids.is_empty();
+        let has_selection = usable(&lock(&held_selection));
         // A page needs the order; a request that only counts the hits does not, and
         // ordering a broad search is most of what it costs.
-        if !h.sorted && (limit > 0 || selected.is_some()) {
+        if !h.sorted && (limit > 0 || has_selection) {
             // Only the rows this request reaches are needed; a broad name sort can order the first
             // page without ordering every match. A partial order is not cached: the next page asks
             // for a longer prefix, and the rest is put in order that far.
-            let need = match selected {
-                Some(_) => usize::MAX,
-                None => (offset as usize).saturating_add(limit.min(MAX_ROWS) as usize),
+            let need = if has_selection {
+                usize::MAX
+            } else {
+                (offset as usize).saturating_add(limit.min(MAX_ROWS) as usize)
             };
             if let Err(error) = self.order_to(caller, view, limits, ctl, h, need) {
                 if fresh {
@@ -366,9 +369,10 @@ impl State {
         }
         drop(before);
         // Where the selected entries are in the (now ordered) list, as ranges of positions.
-        if let Some(selected) = selected.filter(|_| fresh) {
+        let selected = lock(&held_selection);
+        if fresh && usable(&selected) {
             for (position, id) in h.ids.iter().enumerate() {
-                if !selected.contains(id) {
+                if !selected.ids.contains(id) {
                     continue;
                 }
                 let position = position as u32;
@@ -378,6 +382,7 @@ impl State {
                 }
             }
         }
+        drop(selected);
         let window = h.ids.iter().skip(offset as usize).take(limit.min(MAX_ROWS) as usize);
         let reader = Reader::new(index, &self.content, *limits, version, Some(caller.clone()), ctl.clone());
         let rows = self.rows(caller, view, flags, &reader, window.copied());
