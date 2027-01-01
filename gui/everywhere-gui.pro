@@ -94,3 +94,6 @@ SOURCES += src/windowsstandalone.cpp
 win32:LIBS += -ladvapi32 -lshell32 -luser32 -lshlwapi
 win32:HEADERS += src/everythingipc.h src/shellmenu.h src/windowshotkeys.h
 win32:SOURCES += src/everythingipc.cpp src/shellmenu.cpp src/windowshotkeys.cpp
+win32:HEADERS += src/stallrecord.h
+win32:SOURCES += src/stallrecord.cpp
+win32:LIBS += -ldbghelp

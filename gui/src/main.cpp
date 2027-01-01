@@ -67,6 +67,7 @@
 #ifdef Q_OS_WIN
 #include "everythingipc.h"
 #include "pluginhost.h"
+#include "stallrecord.h"
 #include <cstring>
 #include <windows.h>
 #include <shellapi.h>
@@ -217,7 +218,11 @@ int main(int argc, char **argv) {
         if (scale != 100 && scale >= 75 && scale <= 200 && qEnvironmentVariableIsEmpty("QT_SCALE_FACTOR"))
             qputenv("QT_SCALE_FACTOR", QByteArray::number(scale / 100.0));
     }
+#ifdef Q_OS_WIN
+    StallApplication app(argc, argv);
+#else
     QApplication app(argc, argv);
+#endif
     ResultsAccessible::install();
     PlainText::install();
     DebugLog::install();
@@ -323,6 +328,10 @@ int main(int argc, char **argv) {
     if (WindowsStandalone::enabled)
         parser.addOptions({installServiceOption, uninstallServiceOption, startServiceOption, stopServiceOption, enableIndexAsAdminOption,
                            disableIndexAsAdminOption, enableRunAsAdminOption, disableRunAsAdminOption, adminOption, indexAsAdminOption});
+    // For finding out why the window stops answering on somebody's computer (stallrecord.h).
+    QCommandLineOption recordStallsOption({QStringLiteral("record-stalls")}, QStringLiteral("Note in %LOCALAPPDATA%\\Everywhere\\stalls.txt when the window does not answer, and where it was then."));
+    recordStallsOption.setFlags(QCommandLineOption::HiddenFromHelp);
+    if (WindowsStandalone::enabled) parser.addOption(recordStallsOption);
     if (WindowsStandalone::enabled)
         parser.addOptions({configOption, appDataOption, noAppDataOption, dbOption, readOnlyOption, noDbOption, loadDelayOption, safeModeOption, noPolicyOption});
     else
@@ -739,6 +748,11 @@ int main(int argc, char **argv) {
         // -exit with nothing running: there is nothing to end, and no window to open for it.
         if (request.actions.contains(QStringLiteral("exit"))) return 0;
     }
+
+#ifdef Q_OS_WIN
+    if (const QString asked = qEnvironmentVariable("EVERYWHERE_STALLS"); !asked.isEmpty()) app.record(asked);
+    else if (parser.isSet(recordStallsOption)) app.record(QDir(qEnvironmentVariable("LOCALAPPDATA")).filePath(QStringLiteral("Everywhere/stalls.txt")));
+#endif
 
     std::unique_ptr<WindowsStandalone::Backend> standalone;
     QString indexedFolder, standaloneError;
