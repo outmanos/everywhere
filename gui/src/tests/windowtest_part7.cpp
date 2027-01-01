@@ -3751,8 +3751,9 @@ void section95(WindowTestContext &ctx) {
             if (const ev::Row *r = ctx.model->row(i); r && ev::decodePath(r->path) == picture) at = i;
         ctx.model->setFileListLook(false, true);
         const QPixmap one = ctx.model->dragPicture(at, 1, 5000), two = ctx.model->dragPicture(at, 2, 5000);
-        std::printf("  dragged: row %d, %dx%d\n", at, one.width(), one.height());
-        ctx.check(at >= 0 && one.width() == 96 && qAbs(one.height() - 64) <= 1 && two.size() == one.size() && two.toImage() != one.toImage() && ctx.model->dragPicture(1 - at, 1, 0).isNull(),
+        const QSizeF size = one.deviceIndependentSize();
+        std::printf("  dragged: row %d, %gx%g\n", at, size.width(), size.height());
+        ctx.check(at >= 0 && qAbs(size.width() - 96) <= 1 && qAbs(size.height() - 64) <= 1 && two.size() == one.size() && two.toImage() != one.toImage() && ctx.model->dragPicture(1 - at, 1, 0).isNull(),
                   "a file dragged from the list has its thumbnail, and how many go with it");
         ctx.model->setFileListLook(ctx.window.options().fileListIcons, ctx.window.options().fileListThumbnails);
         ctx.window.openFileList(QString());

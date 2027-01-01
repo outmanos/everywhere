@@ -224,6 +224,8 @@ public:
     // The thumbnail of the file in row `at`, for a drag of `count` files; null when it has none. One that is not there yet
     // is waited for, `wait` milliseconds at most.
     QPixmap dragPicture(int at, int count, int wait = 250);
+    // `picture` with the number of files in its corner, when there are several.
+    static QPixmap withCount(QPixmap picture, int count);
     // Asks the service to stop the searches it has under way for this user (the answer is an error "cancelled").
     void cancelSearch();
     // How many times a search was asked to stop (for tests).

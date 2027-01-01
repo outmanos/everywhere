@@ -363,27 +363,31 @@ bool tellSelected(QAbstractItemView *view, const QItemSelection &selected, const
     return true;
 }
 
+bool dragByPicture(QAbstractItemView *view, Qt::DropActions actions, const std::function<QPixmap()> &otherwise) {
+    auto *results = qobject_cast<ResultModel *>(view->model());
+    const QModelIndexList rows = view->selectionModel() ? view->selectionModel()->selectedRows() : QModelIndexList();
+    if (!results || rows.isEmpty()) return false;
+    // First: the list may change while the picture is read.
+    std::unique_ptr<QMimeData> mime(results->mimeData(rows));
+    if (!mime) return false;
+    const QPixmap drawn = otherwise ? otherwise() : QPixmap();
+    const QPointer<QAbstractItemView> alive(view);
+    QPixmap picture = results->dragPicture(view->currentIndex().row(), static_cast<int>(rows.size()));
+    if (!alive) return true;
+    if (picture.isNull()) picture = drawn;
+    if (picture.isNull()) return false;
+    auto *drag = new QDrag(view);
+    drag->setMimeData(mime.release());
+    drag->setPixmap(picture);
+    const QSizeF size = picture.deviceIndependentSize();
+    drag->setHotSpot(QPoint(qRound(size.width() / 2), qRound(size.height() * 0.8)));
+    drag->exec(actions, actions & Qt::CopyAction ? Qt::CopyAction : Qt::IgnoreAction);
+    return true;
+}
+
 // A file with a thumbnail is dragged by it, as from the thumbnail view; anything else as Qt does it, by its row.
 void Table::startDrag(Qt::DropActions actions) {
-    auto *results = qobject_cast<ResultModel *>(model());
-    const QModelIndexList rows = selectionModel()->selectedRows();
-    if (results && !rows.isEmpty()) {
-        // First: the list may change while the picture is read.
-        std::unique_ptr<QMimeData> mime(results->mimeData(rows));
-        const QPointer<Table> alive(this);
-        const QPixmap picture = results->dragPicture(currentIndex().row(), static_cast<int>(rows.size()));
-        if (!alive) return;
-        if (mime && !picture.isNull()) {
-            auto *drag = new QDrag(this);
-            drag->setMimeData(mime.release());
-            drag->setPixmap(picture);
-            const QSizeF size = picture.deviceIndependentSize();
-            drag->setHotSpot(QPoint(qRound(size.width() / 2), qRound(size.height() * 0.8)));
-            drag->exec(actions, actions & Qt::CopyAction ? Qt::CopyAction : Qt::IgnoreAction);
-            return;
-        }
-    }
-    QTableView::startDrag(actions);
+    if (!dragByPicture(this, actions)) QTableView::startDrag(actions);
 }
 
 }  // namespace ResultsAccessible

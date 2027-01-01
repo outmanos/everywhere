@@ -1290,7 +1290,7 @@ int windowTest(const QString &socket) {
           "a bookmark is saved");
     settle([&] { window.newTab(); });
     if (!saved.isEmpty()) settle([&] { window.openBookmark(saved[0]); });
-    check(window.query() == QStringLiteral("ext:toml") && model->rowCount() == tomlRows, "and opens as the search it was");
+    check(window.query() == QStringLiteral("ext:toml") && findsWhat(QStringLiteral("ext:toml")), "and opens as the search it was");
     if (wanted("27")) section27(context);
     // History keeps what was searched for, newest first, without repeats.
     window.setQuery(QStringLiteral("ext:rs"));

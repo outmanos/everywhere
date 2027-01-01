@@ -1,11 +1,13 @@
 #pragma once
 
+#include "resultmodel.h"
 #include "resultsaccessible.h"
 
 #include <QKeyEvent>
 #include <QListView>
 #include <QMouseEvent>
 #include <QPaintEvent>
+#include <QPainter>
 #include <QScrollBar>
 #include <QStyleOptionRubberBand>
 #include <QStylePainter>
@@ -29,9 +31,26 @@ public:
     // Drags started from the grid, for tests; with dryDrags none is carried out (a drag waits for the mouse).
     int drags = 0;
     bool dryDrags = false;
+    // Dragged by the thumbnail, or by the cell as it is drawn. (QListView would look for the cells in its own layout.)
     void startDrag(Qt::DropActions actions) override {
         ++drags;
-        if (!dryDrags) QAbstractItemView::startDrag(actions);
+        if (!dryDrags) ResultsAccessible::dragByPicture(this, actions, [this] { return cellPicture(); });
+    }
+    QPixmap cellPicture() const {
+        const QModelIndex index = currentIndex();
+        if (!index.isValid() || !selectionModel()) return {};
+        const QModelIndex cell = index.siblingAtColumn(modelColumn());
+        QStyleOptionViewItem option;
+        initViewItemOption(&option);
+        option.rect = QRect(QPoint(), itemSize());
+        option.state |= QStyle::State_Selected;
+        QPixmap picture(option.rect.size() * devicePixelRatioF());
+        picture.setDevicePixelRatio(devicePixelRatioF());
+        picture.fill(Qt::transparent);
+        QPainter painter(&picture);
+        itemDelegateForIndex(cell)->paint(&painter, option, cell);
+        painter.end();
+        return ResultModel::withCount(picture, static_cast<int>(selectionModel()->selectedRows().size()));
     }
 
     QRect visualRect(const QModelIndex &index) const override {

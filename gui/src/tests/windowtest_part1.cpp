@@ -46,6 +46,7 @@
 #include <cstdio>
 #include <sys/stat.h>
 
+#include "gridview.h"
 #include "mainwindow.h"
 #include "windowsstandalone.h"
 #ifdef Q_OS_WIN
@@ -411,6 +412,13 @@ void section01(WindowTestContext &ctx) {
         const bool dragged = window.gridDrags() == before + 1;
         send(QEvent::MouseButtonRelease, picture, Qt::NoButton);
         check(pressed && dragged, "in thumbnails a press on a picture that is not selected selects only it, and a move drags it at once");
+        {
+            const QImage cell = static_cast<GridView *>(grid)->cellPicture().toImage();
+            bool drawn = false;
+            for (int y = 0; y < cell.height() && !drawn; ++y)
+                for (int x = 0; x < cell.width() && !drawn; ++x) drawn = qAlpha(cell.pixel(x, y)) > 0;
+            check(drawn, "and what has no thumbnail is dragged by its cell");
+        }
         // Empty space: the strip right of the last picture in a row, or below the last row.
         QPoint empty(-1, -1);
         for (int y = 2; y < area->height() && empty.x() < 0; y += 8)

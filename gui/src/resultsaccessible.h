@@ -1,6 +1,9 @@
 #pragma once
 
+#include <QPixmap>
 #include <QTableView>
+
+#include <functional>
 
 // What screen readers and voice control are told about the list of results. Qt's own description offers every cell of
 // every column, shown or not, and calls the ones outside the window invisible: a program that asks for the last one, or for
@@ -16,6 +19,10 @@ void describe(QAbstractItemView *view);
 // ours sends these instead. They return false where Qt describes the view: then it is Qt's to say.
 bool tellCurrent(QAbstractItemView *view, const QModelIndex &current);
 bool tellSelected(QAbstractItemView *view, const QItemSelection &selected, const QItemSelection &deselected);
+
+// Drags what is selected in a view of results with a picture: the thumbnail of the current file, or what `otherwise` draws.
+// False when there is neither; true also when the view went away meanwhile.
+bool dragByPicture(QAbstractItemView *view, Qt::DropActions actions, const std::function<QPixmap()> &otherwise = {});
 
 // The table of results.
 class Table : public QTableView {

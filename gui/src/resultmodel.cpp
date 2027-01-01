@@ -1416,8 +1416,11 @@ QPixmap ResultModel::dragPicture(int at, int count, int wait) {
         if (!alive) return {};
         picture = m_thumbs->lookup(path, stamp, px, ratio);
     }
+    return withCount(picture, count);
+}
+
+QPixmap ResultModel::withCount(QPixmap picture, int count) {
     if (picture.isNull() || count < 2) return picture;
-    // How many files go with it.
     QPainter painter(&picture);
     painter.setRenderHint(QPainter::Antialiasing);
     const QString text = QLocale().toString(count);
