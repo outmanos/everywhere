@@ -293,6 +293,7 @@ void section01(WindowTestContext &ctx) {
             drop.setUrls({QUrl::fromLocalFile(source)});
             check(m->canDropMimeData(&drop, Qt::CopyAction, -1, -1, i0) && !m->canDropMimeData(&drop, Qt::CopyAction, -1, -1, QModelIndex()), "a drop needs a row to land on");
             const auto slashes = [](const QString &path) { return QDir::cleanPath(QDir::fromNativeSeparators(path)); };  // either slash on Windows
+            check(window.view()->viewport()->acceptDrops() && window.grid()->viewport()->acceptDrops(), "files can be dropped on the list and on the thumbnails");
             const bool droppedOk = m->dropMimeData(&drop, Qt::CopyAction, -1, -1, i0);
             // The folder the drop was made on, read before waiting: the list may refresh meanwhile and
             // put another file in row 0.

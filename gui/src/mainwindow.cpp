@@ -747,6 +747,7 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
     for (QAbstractItemView *v : {static_cast<QAbstractItemView *>(m_view), static_cast<QAbstractItemView *>(m_grid)}) {
         v->setDragEnabled(true);
         v->setAcceptDrops(true);
+        v->viewport()->setAcceptDrops(true);  // which a list with items that stay in their places has turned off
         v->setDropIndicatorShown(true);
         v->setDragDropMode(QAbstractItemView::DragDrop);
         v->setDefaultDropAction(dragDropAction());
