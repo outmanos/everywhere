@@ -265,6 +265,21 @@ int windowTest(const QString &socket) {
         }
         QCoreApplication::processEvents();
     };
+#ifdef Q_OS_WIN
+    // A backend of the test's own reads its folder first, seconds for a whole drive: until what it has hardly grows.
+    if (qEnvironmentVariableIsSet("EVERYWHERE_TEST_FOLDER")) {
+        quint64 before = 0;
+        for (int i = 0; i < 90; ++i) {
+            ev::Client direct(socket);
+            ev::Results found;
+            QString why;
+            const quint64 now = direct.search(QString(), ev::Fresh, 0, 0, 0, 0, &found, &why) ? found.total : 0;
+            if (now > 0 && now <= before + before / 100) break;
+            before = now;
+            QThread::sleep(1);
+        }
+    }
+#endif
     settle([&] { window.runSearch(); });
     QTableView *view = window.view();
     const int total = model->rowCount();
@@ -402,9 +417,10 @@ int windowTest(const QString &socket) {
 
     // The index changes: a new matching file appears, which shifts everything after it.
 #ifdef Q_OS_WIN
-    // In the folder the test backend indexes when it has one (EVERYWHERE_TEST_FOLDER, main.cpp); temp is not in it.
-    const QString file = QDir::fromNativeSeparators(qEnvironmentVariable("EVERYWHERE_TEST_FOLDER", QDir::tempPath())) +
-                         QStringLiteral("/ev-windowtest-%1.rs").arg(QCoreApplication::applicationPid());
+    // In the folder the test backend indexes when it has one (EVERYWHERE_TEST_FOLDER, main.cpp); temp is not in it. In a
+    // folder of its own: at the top of a drive only an administrator may make a file.
+    const QTemporaryDir fileFolder(indexedTestFolder() + QStringLiteral("/ev-windowtest-XXXXXX"));
+    const QString file = fileFolder.filePath(QStringLiteral("ev-windowtest-%1.rs").arg(QCoreApplication::applicationPid()));
 #else
     const QString file = QStringLiteral("/var/tmp/ev-windowtest-%1.rs").arg(QCoreApplication::applicationPid());
 #endif
