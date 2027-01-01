@@ -166,12 +166,18 @@ pub fn registered_content_type(ext: &[u8]) -> Option<&'static str> {
 /// when the name is unknown, the item cannot be opened, or the property is empty. `fast` delays opening the file until
 /// a property needs it, so the properties Windows keeps itself come without loading the handler of the file's type.
 pub fn shell_property(path: &Path, name: &str, fast: bool) -> Option<ShellValue> {
+    ask_shell_property(path, name, fast).ok()
+}
+
+/// The same; without a value, the call that gave none and its HRESULT (not negative: the property is empty).
+fn ask_shell_property(path: &Path, name: &str, fast: bool) -> Result<ShellValue, (&'static str, i32)> {
     use_com();
     let mut key = PropertyKey { fmtid: Guid { data1: 0, data2: 0, data3: 0, data4: [0; 8] }, pid: 0 };
     let name = wide(std::ffi::OsStr::new(name));
     // SAFETY: `name` is NUL-terminated; `key` is writable.
-    if unsafe { PSGetPropertyKeyFromName(name.as_ptr(), &mut key) } < 0 {
-        return None;
+    let hr = unsafe { PSGetPropertyKeyFromName(name.as_ptr(), &mut key) };
+    if hr < 0 {
+        return Err(("PSGetPropertyKeyFromName", hr));
     }
     let path = wide(path.as_os_str());
     let mut store: *mut c_void = std::ptr::null_mut();
@@ -186,7 +192,7 @@ pub fn shell_property(path: &Path, name: &str, fast: bool) -> Option<ShellValue>
         )
     };
     if hr < 0 || store.is_null() {
-        return None;
+        return Err(("SHGetPropertyStoreFromParsingName", hr));
     }
     // SAFETY: `store` is an IPropertyStore, whose first field is its vtable.
     let vtbl = unsafe { &**(store as *const *const PropertyStoreVtbl) };
@@ -194,29 +200,33 @@ pub fn shell_property(path: &Path, name: &str, fast: bool) -> Option<ShellValue>
     // SAFETY: a live store, a valid key and a writable, empty PROPVARIANT.
     let hr = unsafe { (vtbl.get_value)(store, &key, &mut value) };
     let out = if hr < 0 {
-        None
+        Err(("IPropertyStore::GetValue", hr))
     } else {
         match value.vt {
-            VT_EMPTY => None,
+            VT_EMPTY => Err(("IPropertyStore::GetValue", hr)),
             // VARIANT_BOOL: -1 is true, 0 false, in the first two bytes of the union.
-            VT_BOOL => Some(ShellValue::Bool(value.data[0] as u16 != 0)),
+            VT_BOOL => Ok(ShellValue::Bool(value.data[0] as u16 != 0)),
             // Unsigned whole numbers, little-endian at the start of the union.
-            VT_UI1 => Some(ShellValue::Number(value.data[0] & 0xFF)),
-            VT_UI2 => Some(ShellValue::Number(value.data[0] & 0xFFFF)),
-            VT_UI4 => Some(ShellValue::Number(value.data[0] & 0xFFFF_FFFF)),
-            VT_UI8 => Some(ShellValue::Number(value.data[0])),
+            VT_UI1 => Ok(ShellValue::Number(value.data[0] & 0xFF)),
+            VT_UI2 => Ok(ShellValue::Number(value.data[0] & 0xFFFF)),
+            VT_UI4 => Ok(ShellValue::Number(value.data[0] & 0xFFFF_FFFF)),
+            VT_UI8 => Ok(ShellValue::Number(value.data[0])),
             VT_FILETIME => {
                 let mut at = 0u64;
                 // SAFETY: a PROPVARIANT holding a FILETIME, and a writable FILETIME (two u32 words, as one u64).
-                (unsafe { PropVariantToFileTime(&value, PSTF_UTC, &mut at) } >= 0 && at != 0)
-                    .then_some(ShellValue::Time(at as i64))
+                let hr = unsafe { PropVariantToFileTime(&value, PSTF_UTC, &mut at) };
+                if hr >= 0 && at != 0 {
+                    Ok(ShellValue::Time(at as i64))
+                } else {
+                    Err(("PropVariantToFileTime", hr))
+                }
             }
             _ => {
                 let mut text: *mut u16 = std::ptr::null_mut();
                 // SAFETY: the key and the value it was read with; `text` receives a CoTaskMemAlloc'd string.
                 let hr = unsafe { PSFormatForDisplayAlloc(&key, &value, PDFF_DEFAULT, &mut text) };
                 if hr < 0 || text.is_null() {
-                    None
+                    Err(("PSFormatForDisplayAlloc", hr))
                 } else {
                     // SAFETY: `text` is NUL-terminated; it is read, then freed once.
                     let shown = unsafe {
@@ -226,7 +236,11 @@ pub fn shell_property(path: &Path, name: &str, fast: bool) -> Option<ShellValue>
                         shown
                     };
                     let shown = shown.trim().to_string();
-                    (!shown.is_empty()).then_some(ShellValue::Text(shown))
+                    if shown.is_empty() {
+                        Err(("PSFormatForDisplayAlloc", hr))
+                    } else {
+                        Ok(ShellValue::Text(shown))
+                    }
                 }
             }
         }
@@ -277,10 +291,11 @@ mod tests {
         std::fs::write(&file, "hello").unwrap();
         // The computer a local file is on is this one.
         let computer = std::env::var("COMPUTERNAME").unwrap();
-        match shell_property(&file, "System.ComputerName", true) {
-            Some(ShellValue::Text(name)) => {
+        match ask_shell_property(&file, "System.ComputerName", true) {
+            Ok(ShellValue::Text(name)) => {
                 assert!(name.to_lowercase().contains(&computer.to_lowercase()), "{name}")
             }
+            Err((call, hr)) => panic!("no value: {call} gave {hr:#010x}"),
             other => panic!("{other:?}"),
         }
         // A program's language comes from its version resource.
