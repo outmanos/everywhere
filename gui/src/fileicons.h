@@ -1,5 +1,6 @@
 // The icons of files as Windows gives them, kept. Qt asks the shell for one again at every paint, which takes milliseconds
-// for each row on screen. The icon a file has of its own (a program, a shortcut) is read in threads: its drive may sleep.
+// for each row on screen. Those of types, drives and files that have their own (a program, a shortcut) are read in
+// threads: a drive may sleep, and the shell may take long.
 #pragma once
 
 #include "slowreads.h"
@@ -26,6 +27,9 @@ public:
     // The icon the file at `path` has of its own, and `type`, a kept one, until it is read or when there is none. `stamp`
     // is the file's date: a newer file is read again.
     static QIcon own(const std::shared_ptr<FileIcons> &icons, const QString &path, qint64 stamp, const QIcon &type);
+
+    // The icon of the files whose names end in `suffix`, and `plain`, a kept one, until it is read.
+    static QIcon ofType(const std::shared_ptr<FileIcons> &icons, const QString &suffix, const QIcon &plain);
 
     // For tests: how an own icon is read, in a thread, `px` pixels wide; empty for the usual way.
     static void pretend(std::function<QImage(const QString &path, int px)> read);

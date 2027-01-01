@@ -49,8 +49,10 @@ QImage fromShell(const QString &path, int px) {
     const QString native = QDir::toNativeSeparators(path);
     SHFILEINFOW info = {};
     QImage image;
-    if (SHGetFileInfoW(reinterpret_cast<const wchar_t *>(native.utf16()), 0, &info, sizeof info,
-                       SHGFI_ICON | SHGFI_SYSICONINDEX | SHGFI_ADDOVERLAYS | SHGFI_OVERLAYINDEX | (small ? SHGFI_SMALLICON : SHGFI_LARGEICON)) && info.hIcon) {
+    // Only a name: the icon of its type is meant, and there is no such file to look for.
+    const bool type = QDir::isRelativePath(path);
+    if (SHGetFileInfoW(reinterpret_cast<const wchar_t *>(native.utf16()), type ? FILE_ATTRIBUTE_NORMAL : 0, &info, sizeof info,
+                       (type ? SHGFI_USEFILEATTRIBUTES : 0) | SHGFI_ICON | SHGFI_SYSICONINDEX | SHGFI_ADDOVERLAYS | SHGFI_OVERLAYINDEX | (small ? SHGFI_SMALLICON : SHGFI_LARGEICON)) && info.hIcon) {
         if (!small && !large) {
             image = fromList(SHIL_JUMBO, info);
             if (px <= GetSystemMetrics(SM_CXICON) * 3 / 2 || onlyCorner(image)) image = fromList(SHIL_EXTRALARGE, info);
@@ -145,6 +147,10 @@ QIcon FileIcons::own(const std::shared_ptr<FileIcons> &icons, const QString &pat
     return QIcon(new OwnIcon(icons, path, stamp, type));
 }
 
+QIcon FileIcons::ofType(const std::shared_ptr<FileIcons> &icons, const QString &suffix, const QIcon &plain) {
+    return own(icons, QStringLiteral("shell-icon.") + suffix, 0, plain);
+}
+
 std::shared_ptr<FileIcons> FileIcons::shared() {
     static std::weak_ptr<FileIcons> all;
     auto icons = all.lock();
@@ -189,6 +195,9 @@ QPixmap FileIcons::ownPicture(const QString &path, qint64 stamp, int px) {
                                          if (!icons->m_notify.isActive()) icons->m_notify.start();
                                      }, ++m_priority);
     // Not when its drive does not answer now.
-    if (begun) m_pending.insert(key);
+    if (begun) {
+        ++m_asked;
+        m_pending.insert(key);
+    }
     return {};
 }

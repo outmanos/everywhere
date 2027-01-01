@@ -2285,7 +2285,7 @@ void section85(WindowTestContext &ctx) {
         FileIcons::pretend([](const QString &path, int px) {
             QThread::msleep(400);
             QImage image(px, px, QImage::Format_ARGB32_Premultiplied);
-            image.fill(path.contains(QLatin1String("one")) ? Qt::red : Qt::blue);
+            image.fill(path.startsWith(QLatin1String("shell-icon.")) ? Qt::green : path.contains(QLatin1String("one")) ? Qt::red : Qt::blue);
             return path.contains(QLatin1String("none")) ? QImage() : image;
         });
         for (const char *file : {"a-one.exe", "b-two.exe", "c-none.exe", "d-text.txt"}) {
@@ -2306,10 +2306,10 @@ void section85(WindowTestContext &ctx) {
         clock.start();
         const QImage before = drawn(0);
         const qint64 took = clock.elapsed();
-        const bool type = !before.isNull() && before == drawn(1) && before == drawn(2) && !is(0, Qt::red);
-        if (!four || !type || took >= 300) std::printf("  four %d, the type's %d, %lld ms\n", four, type, static_cast<long long>(took));
-        ctx.check(four && type && took < 300, "a program has its type's icon at once while its own is read");
-        ctx.check(waitFor([&] { return is(0, Qt::red) && is(1, Qt::blue); }, 10000) && drawn(2) == before, "then each has its own, and one without keeps its type's");
+        const bool plain = !before.isNull() && before == drawn(1) && before == drawn(2) && before == drawn(3) && !is(0, Qt::red) && !is(0, Qt::green);
+        if (!four || !plain || took >= 300) std::printf("  four %d, plain %d, %lld ms\n", four, plain, static_cast<long long>(took));
+        ctx.check(four && plain && took < 300, "files have a plain icon at once while theirs are read");
+        ctx.check(waitFor([&] { return is(0, Qt::red) && is(1, Qt::blue) && is(2, Qt::green) && is(3, Qt::green); }, 10000), "then each has its own, and one without keeps its type's");
         window.view()->viewport()->repaint();
         const int asked = FileIcons::shared()->asked();
         for (int i = 0; i < 20; ++i) window.view()->viewport()->repaint();

@@ -1071,11 +1071,7 @@ QIcon ResultModel::iconFor(const ev::Row &row) const {
         if (path.size() == 3 && path[1] == QLatin1Char(':') && (path[2] == QLatin1Char('/') || path[2] == QLatin1Char('\\'))) {
             const QString key = QStringLiteral("drive:") + path.left(2).toUpper();
             auto it = m_icons.constFind(key);
-            if (it == m_icons.constEnd()) {
-                QIcon icon = FileIcons::kept(m_fileIcons, key, shellIcon(path));
-                if (icon.isNull()) icon = m_folderIcon;
-                it = m_icons.insert(key, icon);
-            }
+            if (it == m_icons.constEnd()) it = m_icons.insert(key, FileIcons::own(m_fileIcons, path, 0, m_folderIcon));
             return *it;
         }
 #endif
@@ -1091,9 +1087,7 @@ QIcon ResultModel::iconFor(const ev::Row &row) const {
     if (it == m_icons.constEnd()) {
         // The shell icon for the type: the icon of the program the type opens with (MusicBee for FLAC, say), or
         // the type's own icon, which is what Explorer shows.
-        QIcon icon;
-        if (!suffix.isEmpty()) icon = FileIcons::kept(m_fileIcons, key, shellIcon(QStringLiteral("shell-icon.") + suffix));
-        it = m_icons.insert(key, icon.isNull() ? m_fileIcon : icon);
+        it = m_icons.insert(key, suffix.isEmpty() ? m_fileIcon : FileIcons::ofType(m_fileIcons, suffix, m_fileIcon));
     }
     // A few file kinds carry an icon of their own rather than their type's.
     if ((suffix == QLatin1String("exe") || suffix == QLatin1String("lnk") || suffix == QLatin1String("ico") ||
