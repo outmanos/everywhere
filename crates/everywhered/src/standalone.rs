@@ -1494,6 +1494,7 @@ impl FolderIndex {
             Err(error) => return (Err(error), false),
         };
         progress(0, roots.len());
+        let served = std::cell::Cell::new(None::<Instant>);
         let result = keep_or_read(
             current.index.as_ref(),
             &roots,
@@ -1501,8 +1502,10 @@ impl FolderIndex {
             &mut |root| read(root),
             &mut |done, parts| {
                 progress(done, roots.len());
-                if first && done < roots.len() && !parts.is_empty() {
+                let wanted = worth_serving(served.get().map(|at| at.elapsed()));
+                if first && done < roots.len() && !parts.is_empty() && wanted {
                     self.serve_so_far(parts, excludes);
+                    served.set(Some(Instant::now()));
                 }
             },
         );
@@ -2053,6 +2056,14 @@ impl FolderIndex {
         });
         Response::Done
     }
+}
+
+/// Whether the first scan shows the drives it has read so far, by how long ago it did so before. Each time copies them all
+/// and sorts their names, on every processor: after each of eight drives that took four times the memory of the index. So
+/// the first drive is shown, and then all of them, unless they take long.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn worth_serving(before: Option<Duration>) -> bool {
+    before.is_none_or(|ago| ago >= Duration::from_secs(60))
 }
 
 /// Whether a saved index is for the tree this backend answers for: the chosen folder is one of its
@@ -6505,6 +6516,13 @@ f: network
     /// A page of the list the window holds must not adopt a newer index snapshot: the window sends
     /// the selection as positions of the list it shows, and a new snapshot gives those positions
     /// other files. The refresh that follows a change asks for the new list explicitly.
+    #[test]
+    fn the_first_scan_does_not_show_every_drive_as_it_comes() {
+        assert!(worth_serving(None), "the first drive at once");
+        assert!(!worth_serving(Some(Duration::from_secs(5))), "not each of the next ones");
+        assert!(worth_serving(Some(Duration::from_secs(90))), "but those of a long scan");
+    }
+
     #[test]
     fn a_replaced_index_goes_without_being_asked_anything() {
         let root =
