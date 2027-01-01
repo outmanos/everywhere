@@ -2476,6 +2476,29 @@ fn from_disk_reads_properties_from_the_files() {
     assert!(idx.query_full("from-disk:title:blue", &opts(), Some(&store), None).is_err());
 }
 
+/// What a search for properties can find is known without them, so only those files are read for it.
+#[test]
+fn candidates_for_properties_are_what_the_rest_finds() {
+    let mut b = IndexBuilder::new();
+    let root = b.push(b"/", NO_PARENT, 0, 0, FLAG_DIR).unwrap();
+    for name in ["a.mp3", "b.mp3", "note.txt"] {
+        b.push(name.as_bytes(), root, 1, 0, 0).unwrap();
+    }
+    let idx = b.build();
+    let run = |q: &str| -> Option<Vec<String>> {
+        let ids = idx.property_candidates(q, &opts()).unwrap_or_else(|e| panic!("{q}: {e}"))?;
+        Some(ids.iter().map(|&id| slashed(&idx, id)).collect())
+    };
+    let some = |names: &[&str]| Some(names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>());
+    assert_eq!(run("mp3"), None, "asks for none");
+    assert_eq!(run("artist:x a.mp3"), some(&["/a.mp3"]));
+    assert_eq!(run("ext:mp3 !artist:x"), some(&["/a.mp3", "/b.mp3"]));
+    assert_eq!(run("!<artist:x ext:mp3>").unwrap().len(), 4, "a song by somebody else is found as well");
+    assert_eq!(run("!<artist:x|ext:mp3>"), some(&["/", "/note.txt"]), "no song is, whoever it is by");
+    assert_eq!(run("note|<artist:x b.mp3>"), some(&["/b.mp3", "/note.txt"]));
+    assert_eq!(run("ext:mp3 content:y width:>5"), some(&["/a.mp3", "/b.mp3"]));
+}
+
 /// `content:<a b>` puts the function before each word of the group; `each-line:` wants them on one line.
 #[test]
 fn each_line_matches_a_content_group_on_one_line() {

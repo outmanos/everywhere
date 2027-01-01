@@ -28,8 +28,35 @@ impl Index {
         props: Option<&dyn PropSource>,
         content: Option<&dyn ContentSource>,
     ) -> Result<Vec<u32>, QueryError> {
+        self.query_tree(text, opts, props, content, false).map(Option::unwrap_or_default)
+    }
+
+    /// The entries `text` can find whatever properties (`artist:`, `width:`) they have, for a caller that has not read
+    /// those of all files yet. `None` when it asks for no properties.
+    pub fn property_candidates(
+        &self,
+        text: &str,
+        opts: &QueryOptions,
+    ) -> Result<Option<Vec<u32>>, QueryError> {
+        self.query_tree(text, opts, None, None, true)
+    }
+
+    fn query_tree(
+        &self,
+        text: &str,
+        opts: &QueryOptions,
+        props: Option<&dyn PropSource>,
+        content: Option<&dyn ContentSource>,
+        candidates: bool,
+    ) -> Result<Option<Vec<u32>>, QueryError> {
         let mut parser = Parser::new(text, opts);
-        let tree = parser.top()?;
+        let mut tree = parser.top()?;
+        if candidates {
+            if !tree.reads_props() {
+                return Ok(None);
+            }
+            tree = whatever_files_hold(tree, true);
+        }
         if content.is_none() && tree.reads_files() {
             return err("searching file contents is not available here");
         }
@@ -88,7 +115,7 @@ impl Index {
         }
         // Removed entries stay in the index until it is compacted; they never match.
         hits.and(ctx.live());
-        Ok(hits.ids())
+        Ok(Some(hits.ids()))
     }
 }
 

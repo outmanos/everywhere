@@ -2,7 +2,7 @@
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,7 @@ use everywhere_core::proto::{
 use everywhere_core::query::{ResultOptions, result_options};
 use everywhere_core::savefile;
 use everywhere_core::{Beside, Change, Index, NameOrder, QueryOptions, SortKey};
+use rayon::prelude::*;
 
 use crate::changelog::{ChangeLog, Changed};
 use crate::local::{self, Journal, KeptHashes, Limits, LocalReader, RunBook, Stop};
@@ -176,6 +177,8 @@ pub(crate) struct FolderIndex {
     props_dirty: AtomicBool,
     /// Where the property reader goes on from: it walks the index a batch at a time.
     props_cursor: AtomicU32,
+    /// Searches that read properties themselves now (`read_properties_for`): the property reader waits for them.
+    props_asked: AtomicUsize,
     /// The `.metadata.efu` files whose values the property reader puts over what it reads.
     metadata_files: Mutex<local::MetadataFiles>,
     /// The other places property values come from (user values, streams, desktop.ini), as the settings say.
@@ -328,6 +331,7 @@ impl FolderIndex {
             props_file,
             props_dirty: AtomicBool::new(false),
             props_cursor: AtomicU32::new(0),
+            props_asked: AtomicUsize::new(0),
             metadata_files: Mutex::new(local::MetadataFiles::default()),
             prop_sources: RwLock::new(Arc::default()),
             prop_signature: Mutex::new(None),
@@ -907,6 +911,74 @@ impl FolderIndex {
         }
     }
 
+    /// Reads the properties of these entries that are not read yet, for a search that asks about them: the property reader
+    /// may come to them only in hours. What was read stays when the search is stopped. Returns whether anything was read.
+    fn read_properties_for(&self, snapshot: &Snapshot, mut ids: Vec<u32>, stop: &Stop) -> bool {
+        /// Read side by side, and kept together.
+        const PART: usize = 64;
+        let Some(index) = snapshot.index.as_ref() else { return false };
+        {
+            let props = self.props_for(snapshot);
+            ids.retain(|&id| {
+                local::property_extension(index, id).is_some()
+                    && props.is_stale(index, id)
+                    && self.property_wanted(index, id, &index.path_bytes(id))
+            });
+        }
+        if ids.is_empty() {
+            return false;
+        }
+        struct Asked<'a>(&'a AtomicUsize);
+        impl Drop for Asked<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        self.props_asked.fetch_add(1, Ordering::AcqRel);
+        let _asked = Asked(&self.props_asked);
+        stop.enter(PHASE_QUERYING, ids.len() as u64);
+        let settings = self.prop_rules.read().unwrap_or_else(|e| e.into_inner()).0.clone();
+        let sources = Arc::clone(&self.prop_sources.read().unwrap_or_else(|e| e.into_inner()));
+        let metadata = self.metadata_files.lock().unwrap_or_else(|e| e.into_inner());
+        let mut any = false;
+        for part in ids.chunks(PART) {
+            if stop.asked.load(Ordering::Acquire) {
+                break;
+            }
+            let read: Vec<_> = part
+                .par_iter()
+                .map(|&id| {
+                    let props = local::property_extension(index, id).and_then(|ext| {
+                        let file = std::fs::File::open(local::fs_path(&index.path_bytes(id))).ok()?;
+                        extract(&file, file.metadata().ok()?.len(), &ext)
+                    });
+                    stop.step();
+                    (id, props.unwrap_or_default())
+                })
+                .collect();
+            drop(self.props_for(snapshot));
+            let mut store = self.props.write().unwrap_or_else(|e| e.into_inner());
+            // After a scan the numbers mean other entries.
+            if self.props_scan.load(Ordering::Acquire) != snapshot.scan {
+                break;
+            }
+            for (id, mut props) in read {
+                sources.gather(&metadata, index, id, &mut props);
+                if settings.indexed.is_some() {
+                    props = everywhere_core::props::keep(&props, |field| settings.kept(field, false));
+                }
+                (props.size, props.mtime) = (index.size(id), index.content_date(id));
+                store.insert(index, id, props);
+            }
+            any = true;
+        }
+        if any {
+            self.props_dirty.store(true, Ordering::Release);
+            self.props_generation.fetch_add(1, Ordering::AcqRel);
+        }
+        any
+    }
+
     /// One pass of the property reader: a batch of media and document files whose properties are missing or out of
     /// date is read and recorded. Returns whether there may be more. After a scan the index is walked from where the last
     /// pass stopped; once all of it was looked at, only what changed since is.
@@ -914,6 +986,9 @@ impl FolderIndex {
         const BATCH: usize = 256;
         /// With more changed entries than this the index is walked again.
         const FEW: usize = 4096;
+        if self.props_asked.load(Ordering::Acquire) > 0 {
+            return true;
+        }
         let current = || Arc::clone(&self.current.read().unwrap_or_else(|e| e.into_inner()));
         let snapshot = current();
         let Some(index) = snapshot.index.as_ref() else { return false };
@@ -975,7 +1050,7 @@ impl FolderIndex {
             folder: bool,
             stamp: (u64, i64),
         }
-        let (work, more) = {
+        let (work, mut more) = {
             let props = self.props_for(&snapshot);
             let mut work = Vec::new();
             let mut look = |id: u32| {
@@ -1019,6 +1094,11 @@ impl FolderIndex {
         drop(snapshot);
         let mut found = Vec::with_capacity(work.len());
         for Work { id, path, ext, folder, stamp } in work {
+            // A search reads what it needs itself, first. The rest of these is found again.
+            if self.props_asked.load(Ordering::Acquire) > 0 {
+                more = true;
+                break;
+            }
             let began = Instant::now();
             // A file that cannot be read or understood is recorded as empty, so it is not tried again until it changes.
             let mut props = (!ext.is_empty())
@@ -2943,8 +3023,15 @@ impl Session {
                             version,
                             index.len(),
                         );
-                        let options = QueryOptions { domain, ..self.query_options(state, &snapshot, &key) };
-                        // Properties read in the background, and file contents read now when the search asks.
+                        let mut options =
+                            QueryOptions { domain, ..self.query_options(state, &snapshot, &key) };
+                        // Properties are read in the background; those this search asks about and that are not read yet
+                        // are read first, and file contents when it comes to them.
+                        if let Ok(Some(ids)) = index.property_candidates(&key.query, &options)
+                            && state.read_properties_for(&snapshot, ids, &self.stop)
+                        {
+                            options.domain = None;
+                        }
                         let props = state.props_for(&snapshot);
                         let reader = LocalReader::new(index, self.limits).unless(&self.stop);
                         let made = std::time::SystemTime::now()
@@ -4440,11 +4527,17 @@ mod tests {
         // Contents are read when the search asks.
         assert_eq!(names("content:\"hello there\""), ["note.txt"]);
         assert_eq!(names("ext:txt crc32:6d12e950"), ["note.txt"]);
-        // Properties are gathered in the background, then searched.
-        assert!(
-            names("audio-sample-rate:8000").is_empty(),
-            "nothing is read before the property reader runs"
+        // Properties are gathered in the background; those a search asks about are read for it when they are not yet.
+        let read = || state.props.read().unwrap().held();
+        assert!(names("tone audio-sample-rate:9000").is_empty() && read() == 1);
+        state.props.write().unwrap().forget(
+            (0..)
+                .find(|&id| state.current.read().unwrap().index.as_ref().unwrap().name(id) == b"tone.wav")
+                .unwrap(),
         );
+        assert!(names("note audio-sample-rate:8000").is_empty(), "the name says it is not that one");
+        assert_eq!(names("tone.wav !audio-sample-rate:9000"), ["tone.wav"]);
+        assert_eq!(names("audio-sample-rate:8000"), ["tone.wav"], "before the property reader runs");
         while state.read_properties() {}
         assert_eq!(names("audio-sample-rate:8000 audio-channels:1"), ["tone.wav"]);
         // They are kept: a backend started again answers from them before its own reader has run.
@@ -5566,7 +5659,7 @@ f: network
         assert_eq!(state.prop_order_builds.load(Ordering::Relaxed), 1, "the order kept ready is used");
         // Another list: what was kept is dropped and read again, here every property.
         state.set_property_rules(rules(""));
-        assert!(names("audio-sample-rate:8000").is_empty(), "dropped with the settings it was read under");
+        assert_eq!(state.props.read().unwrap().held(), 0, "dropped with the settings it was read under");
         while state.read_properties() {}
         assert_eq!(names("audio-channels:2"), ["high.wav", "mid.wav"]);
         assert_eq!(names("title:quiet"), ["low.wav"]);
@@ -5583,6 +5676,33 @@ f: network
         while state.read_properties() {}
         assert_eq!(names("audio-sample-rate:22050"), ["low.wav"], "a changed file is read again");
         assert!(names("audio-sample-rate:8000").is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Not a test but a measurement: a search for a tag in one folder among many whose files are not read yet.
+    #[test]
+    #[ignore = "a measurement"]
+    fn how_long_a_search_for_unread_tags_takes() {
+        let base = std::env::temp_dir().join(format!("everywhere-unread-tags-{}", std::process::id()));
+        for folder in 0..100 {
+            let folder = base.join(format!("album {folder:03}"));
+            std::fs::create_dir_all(&folder).unwrap();
+            for n in 0..100 {
+                std::fs::write(folder.join(format!("{n}.wav")), wav(8000, 1)).unwrap();
+            }
+        }
+        let state = folder_index(Some(base.clone()), None);
+        assert_eq!(state.rescan(), Response::Done);
+        wait_for_scan(&state);
+        let folder = format!("\"{}{}\"", base.join("album 050").display(), std::path::MAIN_SEPARATOR);
+        for query in [format!("{folder} audio-sample-rate:8000"), "audio-sample-rate:8000".into()] {
+            for again in ["first", "again"] {
+                let began = Instant::now();
+                let found = search_paths(&state, &query).len();
+                let held = state.props.read().unwrap().held();
+                println!("{query}, {again}: {:?}, {found} rows, {held} files read so far", began.elapsed());
+            }
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 

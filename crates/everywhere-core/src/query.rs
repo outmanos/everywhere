@@ -540,6 +540,38 @@ fn from_disk(node: Node, on: bool) -> Node {
     }
 }
 
+/// `node` with everything that properties or file contents answer taken for met (`met`) or, under a NOT, for not met: it
+/// finds all that `node` can find, whatever is in the files.
+fn whatever_files_hold(node: Node, met: bool) -> Node {
+    match node {
+        Node::And(items) => Node::And(items.into_iter().map(|n| whatever_files_hold(n, met)).collect()),
+        Node::Or(items) => Node::Or(items.into_iter().map(|n| whatever_files_hold(n, met)).collect()),
+        Node::Not(inner) => Node::Not(Box::new(whatever_files_hold(*inner, !met))),
+        Node::Leaf(leaf) if leaf.reads_props() => if_met(met),
+        Node::Leaf(leaf) => {
+            let node = Node::Leaf(leaf);
+            if node.reads_files() { if_met(met) } else { node }
+        }
+        Node::All => Node::All,
+    }
+}
+
+fn if_met(met: bool) -> Node {
+    if met { Node::All } else { Node::Not(Box::new(Node::All)) }
+}
+
+impl Node {
+    /// Whether a term of it is answered from the properties read from file contents.
+    fn reads_props(&self) -> bool {
+        match self {
+            Node::And(items) | Node::Or(items) => items.iter().any(Node::reads_props),
+            Node::Not(inner) => inner.reads_props(),
+            Node::Leaf(leaf) => leaf.reads_props(),
+            Node::All => false,
+        }
+    }
+}
+
 impl Leaf {
     /// Whether the term is answered from the properties read from file contents.
     fn reads_props(&self) -> bool {
