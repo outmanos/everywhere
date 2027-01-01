@@ -751,6 +751,7 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
         v->setDropIndicatorShown(true);
         v->setDragDropMode(QAbstractItemView::DragDrop);
         v->setDefaultDropAction(dragDropAction());
+        v->setDragDropOverwriteMode(true);  // on a file up to its edges: there is nothing between two
     }
     connect(m_model, &ResultModel::filesDropped, this, &MainWindow::onFilesDropped);
     Tooltips::dynamic(m_view->viewport(), [this](const QPoint &point) {
