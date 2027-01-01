@@ -500,7 +500,7 @@ void section67(WindowTestContext &ctx) {
         const QString startTarget = ShellIntegration::shortcutTarget(startLink), desktopTarget = ShellIntegration::shortcutTarget(desktopLink);
         const QString exe = QLatin1Char('"') + QDir::toNativeSeparators(program) + QLatin1Char('"');
         const QString folderMenu = ShellIntegration::command(Item::FolderMenu), url = ShellIntegration::command(Item::UrlProtocol), efu = ShellIntegration::command(Item::EfuAssociation);
-        const bool menuText = QSettings(QStringLiteral("HKEY_CURRENT_USER\\") + ShellIntegration::classesKey() + QStringLiteral("\\Directory\\shell\\Everywhere"), QSettings::NativeFormat)
+        const bool menuText = QSettings(QStringLiteral("HKEY_CURRENT_USER\\") + ShellIntegration::classesKey() + QStringLiteral("\\Folder\\shell\\Everywhere"), QSettings::NativeFormat)
                                   .value(QStringLiteral("Default")).toString() == QStringLiteral("Search Everywhere...");
         const bool urlMarked = QSettings(QStringLiteral("HKEY_CURRENT_USER\\") + ShellIntegration::classesKey() + QStringLiteral("\\es"), QSettings::NativeFormat).contains(QStringLiteral("URL Protocol"));
         window.applyOptions(Options());
@@ -546,6 +546,22 @@ void section67(WindowTestContext &ctx) {
         ShellIntegration::setInstalled(Item::EfuAssociation, false, elsewhere);
         Behavior::setRunEntry(ShellIntegration::runKey(), QStringLiteral("Everywhere"), QString(), false);
         ShellIntegration::setShortcut(startLink, newExe, QString(), false);
+
+        // The folder menu item was in two other places until 1.0.0: at the start it moves, and another program's stays.
+        const QString classes = QStringLiteral("HKEY_CURRENT_USER\\") + ShellIntegration::classesKey();
+        const QString itemCommand = QStringLiteral("\\shell\\Everywhere\\command"), mine = QLatin1Char('"') + newExe + QStringLiteral("\" -path \"%1\""), others = QStringLiteral("\"C:\\other\\program.exe\" \"%1\"");
+        auto itemOf = [&](const char *type) { return QSettings(classes + QLatin1Char('\\') + QLatin1String(type) + itemCommand, QSettings::NativeFormat).value(QStringLiteral("Default")).toString(); };
+        auto put = [&](const char *type, const QString &what) { QSettings(classes + QLatin1Char('\\') + QLatin1String(type) + itemCommand, QSettings::NativeFormat).setValue(QStringLiteral("Default"), what); };
+        put("Directory", mine);
+        put("Drive", mine);
+        const bool quiet = ShellIntegration::followRename(newExe).isEmpty();
+        check(quiet && ShellIntegration::installed(Item::FolderMenu, newExe) && itemOf("Folder") == mine && itemOf("Directory").isEmpty() && itemOf("Drive").isEmpty(),
+              "the folder context menu item of 1.0.0 moves to where Everything's is, and is there once");
+        ShellIntegration::setInstalled(Item::FolderMenu, false, newExe);
+        put("Directory", others);
+        ShellIntegration::followRename(newExe);
+        check(itemOf("Folder").isEmpty() && itemOf("Directory") == others, "another program's item in the old place is left alone");
+        removeKey(ShellIntegration::classesKey() + QStringLiteral("\\Directory\\shell\\Everywhere"));
     }
 
     // Copies of the program: -url hands the running one a search, and the install switches add and remove for this user.

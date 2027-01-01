@@ -25,7 +25,11 @@
 namespace ShellIntegration {
 namespace {
 
-constexpr const char *FolderMenuKeys[] = {"Directory\\shell\\Everywhere", "Directory\\Background\\shell\\Everywhere", "Drive\\shell\\Everywhere"};
+// Folder is folders and drives. Everything's item is there as well: Explorer shows what is there by name, so the two are
+// next to each other, without a place asked for.
+constexpr const char *FolderMenuKeys[] = {"Folder\\shell\\Everywhere", "Directory\\Background\\shell\\Everywhere"};
+// Where it was until 1.0.0.
+constexpr const char *OldFolderMenuKeys[] = {"Directory\\shell\\Everywhere", "Drive\\shell\\Everywhere"};
 constexpr const char *FileListClass = "Everywhere.FileList";
 
 #ifdef Q_OS_WIN
@@ -194,6 +198,10 @@ bool setInstalled(Item item, bool on, const QString &program, QString *error) {
             } else if (ours(value(k + QStringLiteral("\\command")), program)) {
                 ok &= removeTree(k);
             }
+        }
+        for (const char *key : OldFolderMenuKeys) {
+            const QString k = QString::fromLatin1(key);
+            if (ours(value(k + QStringLiteral("\\command")), program)) ok &= removeTree(k);
         }
         break;
     case Item::UrlProtocol:
@@ -539,6 +547,8 @@ QStringList followRename(const QString &program) {
         QString why;
         if (names(command(item)) && !setInstalled(item, true, program, &why)) failed << why;
     }
+    const QString before = value(QString::fromLatin1(OldFolderMenuKeys[0]) + QStringLiteral("\\command"));
+    if (QString why; (names(before) || before == commandFor(Item::FolderMenu, program)) && !setInstalled(Item::FolderMenu, true, program, &why)) failed << why;
     if (names(QSettings(runKey(), QSettings::NativeFormat).value(QStringLiteral("Everywhere")).toString()) &&
         !Behavior::setRunEntry(runKey(), QStringLiteral("Everywhere"), Behavior::signInCommand(program), true))
         failed << QStringLiteral("The sign-in entry could not be changed.");
