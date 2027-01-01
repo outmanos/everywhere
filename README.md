@@ -72,13 +72,19 @@ Searches work the same way they do in Everything, so [Everything's search syntax
 
 Everywhere reads the names, sizes and dates of your files once, keeps them in memory and answers every search from there. After that it only follows what changes.
 
-**Reading.** The Linux kernel lists folders the same way on every file system, but going through millions of them one by one is slow. So Everywhere reads the file tables of **ext2/3/4, btrfs, XFS, NTFS, FAT and exFAT** straight from the drive, without writing to it. On any other local file system, such as ZFS or F2FS, it goes through the folders instead: the first index takes longer, and searching is just as fast.
+### On Linux
 
-**Following changes.** The kernel reports what is created, renamed or deleted (`fanotify`), so there's no nightly scan. File systems that can't report everything, such as ZFS, are also read again every few minutes.
+- **Reading:** the kernel lists folders the same way on every file system, but going through millions of them one by one is slow. So Everywhere reads the file tables of **ext2/3/4, btrfs, XFS, NTFS, FAT and exFAT** straight from the drive, without writing to it. On other local file systems, such as ZFS or F2FS, it goes through the folders instead: the first index takes longer, and searching is just as fast.
+- **Following changes:** the kernel reports what is created, renamed or deleted (`fanotify`), so there's no nightly scan. File systems that can't report everything, such as ZFS, are also read again every few minutes.
+- **Permissions:** one service keeps the index for everyone on the computer, and each account only sees the names it's allowed to list.
 
-**Permissions.** On Linux, one service keeps the index for everyone on the computer, and each account only sees the names it's allowed to list.
+### On Windows
 
-The wiki has the [details and limits for each file system](https://github.com/outmanos/everywhere/wiki/File-systems).
+- **Reading:** with the service or as an administrator, Everywhere reads the file table of each **NTFS** drive directly, like Everything does. Without those rights, it goes through the folders your account can open.
+- **Following changes:** it follows the change journal that NTFS keeps. Without those rights, Windows reports the changes in the folders it watches.
+- **Permissions:** with the service or as an administrator, the list has every name on the drive, including folders your account can't open.
+
+The wiki has the [details and limits for each file system on Linux](https://github.com/outmanos/everywhere/wiki/File-systems).
 
 ## Coming from Everything?
 
