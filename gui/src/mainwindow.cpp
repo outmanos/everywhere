@@ -504,8 +504,12 @@ protected:
     // The grid shares the selection of the rows. While a program listens for accessibility, Qt lays out every cell to say
     // where a selected one is, hidden or not: half a second for each click in a list of seven million files.
     void selectionChanged(const QItemSelection &selected, const QItemSelection &deselected) override {
-        if (isHidden()) QAbstractItemView::selectionChanged(selected, deselected);
+        if (isHidden() || ResultsAccessible::tellSelected(this, selected, deselected)) QAbstractItemView::selectionChanged(selected, deselected);
         else QListView::selectionChanged(selected, deselected);
+    }
+    void currentChanged(const QModelIndex &current, const QModelIndex &previous) override {
+        if (ResultsAccessible::tellCurrent(this, current)) QAbstractItemView::currentChanged(current, previous);
+        else QListView::currentChanged(current, previous);
     }
     QItemSelectionModel::SelectionFlags selectionCommand(const QModelIndex &index, const QEvent *event = nullptr) const override {
         auto flags = QListView::selectionCommand(index, event);
@@ -629,7 +633,7 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
     }
 
 
-    m_view = new QTableView;
+    m_view = new ResultsAccessible::Table;
     ResultsAccessible::describe(m_view);
     m_view->setModel(m_model);
     {

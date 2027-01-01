@@ -1,13 +1,35 @@
 #pragma once
 
-class QAbstractItemView;
+#include <QTableView>
 
 // What screen readers and voice control are told about the list of results. Qt's own description offers every cell of
 // every column, shown or not, and calls the ones outside the window invisible: a program that asks for the last one, or for
 // the one after the last on the screen, then waits until Qt has made an object of each cell on the way (#449).
+// The children of ours are the headings and the cells on the screen, as other long lists in Windows do it: a program that goes
+// through all of them is done at once. Every other cell is reached by its row and column, and by being selected or current.
 namespace ResultsAccessible {
 // Once, before the first window.
 void install();
 // This view shows results: it is to be described by ours. Before anything asks for its description.
 void describe(QAbstractItemView *view);
+// What is selected or current has changed. Qt's own messages number the children its way, so a view that is described by
+// ours sends these instead. They return false where Qt describes the view: then it is Qt's to say.
+bool tellCurrent(QAbstractItemView *view, const QModelIndex &current);
+bool tellSelected(QAbstractItemView *view, const QItemSelection &selected, const QItemSelection &deselected);
+
+// The table of results.
+class Table : public QTableView {
+public:
+    using QTableView::QTableView;
+
+protected:
+    void currentChanged(const QModelIndex &current, const QModelIndex &previous) override {
+        if (tellCurrent(this, current)) QAbstractItemView::currentChanged(current, previous);
+        else QTableView::currentChanged(current, previous);
+    }
+    void selectionChanged(const QItemSelection &selected, const QItemSelection &deselected) override {
+        if (tellSelected(this, selected, deselected)) QAbstractItemView::selectionChanged(selected, deselected);
+        else QTableView::selectionChanged(selected, deselected);
+    }
+};
 }  // namespace ResultsAccessible

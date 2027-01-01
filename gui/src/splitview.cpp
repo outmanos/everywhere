@@ -338,7 +338,7 @@ MirrorPane::MirrorPane(const QString &socketPath, int paneId, QWidget *parent) :
     m_query->setReadOnly(true);
     layout->addWidget(m_query);
     m_model = new ResultModel(socketPath, this);
-    m_view = new QTableView;
+    m_view = new ResultsAccessible::Table;
     ResultsAccessible::describe(m_view);
     // The mirror relays clicks to the working view; focusing both produces a border-animation pulse.
     m_view->setFocusPolicy(Qt::NoFocus);

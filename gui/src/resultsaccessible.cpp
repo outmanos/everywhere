@@ -20,6 +20,7 @@ constexpr char Mark[] = "resultsAccessible";
 constexpr size_t MostKept = 20000;
 // The most cells named as selected at once.
 constexpr int MostSelected = 1000;
+bool g_installed = false;
 
 class List;
 
@@ -128,22 +129,29 @@ public:
         return QAccessibleWidget::interface_cast(type);
     }
 
-    // The children are numbered as Qt numbers them, which its messages about the current cell go by: the headings, then
-    // row after row, with a place before each for the heading of the row. Those and the hidden columns have nobody there.
+    // The children: the headings that are shown, then the cells of the rows on the screen, row after row.
     int childCount() const override {
-        return static_cast<int>(qMin<qint64>((qint64(rowCount()) + (m_table ? 1 : 0)) * width(), std::numeric_limits<int>::max()));
+        const auto [first, last] = rowsOnScreen();
+        return static_cast<int>((last - first + 1 + (m_table ? 1 : 0)) * shownColumns().size());
     }
     QAccessibleInterface *child(int at) const override {
-        if (at < 0 || at >= childCount()) return nullptr;
-        if (!m_table) return cell(at, 0);
-        return cell(at / width() - 1, at % width() - 1);
+        const QList<int> columns = shownColumns();
+        if (at < 0 || columns.isEmpty()) return nullptr;
+        const auto [first, last] = rowsOnScreen();
+        const int row = first + static_cast<int>(at / columns.size()) - (m_table ? 1 : 0);
+        if (row > last) return nullptr;
+        return cell(row < first ? -1 : row, columns[at % columns.size()]);
     }
     int indexOfChild(const QAccessibleInterface *child) const override {
         const auto *one = dynamic_cast<const Cell *>(child);
         if (!one) return -1;
-        if (!m_table) return one->row();
-        const qint64 at = (qint64(one->row()) + 1) * width() + one->column() + 1;
-        return at < childCount() ? static_cast<int>(at) : -1;
+        const QList<int> columns = shownColumns();
+        const int column = static_cast<int>(columns.indexOf(one->column()));
+        if (column < 0) return -1;
+        if (one->row() < 0) return column;
+        const auto [first, last] = rowsOnScreen();
+        if (one->row() < first || one->row() > last) return -1;
+        return static_cast<int>((one->row() - first + (m_table ? 1 : 0)) * columns.size()) + column;
     }
     QAccessibleInterface *childAt(int x, int y) const override {
         const QPoint global(x, y);
@@ -242,7 +250,34 @@ public:
         return made;
     }
 
+    QModelIndex inShownColumn(const QModelIndex &at) const {
+        if (!at.isValid() || !m_table || !m_table->isColumnHidden(at.column())) return at;
+        const QList<int> columns = shownColumns();
+        return columns.isEmpty() ? QModelIndex() : at.siblingAtColumn(columns.first());
+    }
+
 private:
+    // The first and the last row of which something shows; the last is before the first when there is none.
+    std::pair<int, int> rowsOnScreen() const {
+        const int rows = rowCount(), height = m_view->viewport()->height();
+        if (rows == 0 || height <= 0 || m_view->isHidden()) return {0, -1};
+        if (m_table) {
+            const int first = m_table->rowAt(0), last = m_table->rowAt(height - 1);
+            return first < 0 ? std::pair(0, -1) : std::pair(first, last < 0 ? rows - 1 : last);
+        }
+        // Pictures stand in rows from the top down, so both ends are found by halving.
+        const auto before = [&](auto &&is) {
+            int from = 0, to = rows;
+            while (from < to) {
+                const int middle = from + (to - from) / 2;
+                if (is(m_view->visualRect(m_view->model()->index(middle, 0)))) from = middle + 1;
+                else to = middle;
+            }
+            return from;
+        };
+        const int first = before([](const QRect &at) { return at.bottom() < 0; });
+        return {first, before([&](const QRect &at) { return at.top() < height; }) - 1};
+    }
     int width() const { return m_table ? columnCount() + 1 : 1; }
     QItemSelection ranges() const { return m_view->selectionModel() ? m_view->selectionModel()->selection() : QItemSelection(); }
     QList<int> shownColumns() const {
@@ -286,11 +321,42 @@ void install() {
     // Only tried on Windows so far.
 #ifdef Q_OS_WIN
     QAccessible::installFactory(make);
+    g_installed = true;
 #else
     Q_UNUSED(make)
 #endif
 }
 
 void describe(QAbstractItemView *view) { view->setProperty(Mark, true); }
+
+namespace {
+void tell(QAbstractItemView *view, QAccessible::Event what, const QModelIndex &at) {
+    if (!at.isValid()) return;
+    const auto *list = dynamic_cast<const List *>(QAccessible::queryAccessibleInterface(view));
+    const QModelIndex shown = list ? list->inShownColumn(at) : QModelIndex();
+    if (!shown.isValid()) return;
+    if (QAccessibleInterface *cell = list->cellAt(shown.row(), shown.column())) {
+        QAccessibleEvent event(cell, what);
+        QAccessible::updateAccessibility(&event);
+    }
+}
+QModelIndex firstOf(const QItemSelection &selection) { return selection.isEmpty() ? QModelIndex() : QModelIndex(selection.first().topLeft()); }
+}  // namespace
+
+bool tellCurrent(QAbstractItemView *view, const QModelIndex &current) {
+    if (!g_installed || !view->property(Mark).toBool()) return false;
+    if (QAccessible::isActive() && view->hasFocus()) tell(view, QAccessible::Focus, current);
+    return true;
+}
+
+bool tellSelected(QAbstractItemView *view, const QItemSelection &selected, const QItemSelection &deselected) {
+    if (!g_installed || !view->property(Mark).toBool()) return false;
+    // (The table and the grid share a selection: the one on the screen speaks.)
+    if (QAccessible::isActive() && !view->isHidden()) {
+        tell(view, QAccessible::SelectionAdd, firstOf(selected));
+        tell(view, QAccessible::SelectionRemove, firstOf(deselected));
+    }
+    return true;
+}
 
 }  // namespace ResultsAccessible

@@ -10,6 +10,7 @@
 #include <vector>
 #include <atomic>
 #include "menustatus.h"
+#include "resultsaccessible.h"
 #include "../serviceworker.h"
 #include "indexpages.h"
 #include "windowsproperties.h"
@@ -24,6 +25,7 @@
 #include <QAbstractScrollArea>
 #include <QAbstractSpinBox>
 #include <QAccessible>
+#include <QAbstractTableModel>
 #include <QAction>
 #include <QBuffer>
 #include <QApplication>
@@ -3237,29 +3239,66 @@ void section89(WindowTestContext &ctx) {
                   "files of different folders have the Windows menu, with Cut, Rename, Send to and Properties");
     }
     // What a screen reader is told about the list (#449): every place answers at once, hidden columns are not there, and
-    // the numbers are those Qt's own messages about the current cell go by.
+    // the children are what is on the screen.
     {
         QTableView *view = window.view();
         QAccessibleInterface *list = QAccessible::queryAccessibleInterface(view);
         QAccessibleTableInterface *cells = list ? list->tableInterface() : nullptr;
-        const int columns = view->model()->columnCount(), rows = view->model()->rowCount();
-        ctx.check(cells && cells->rowCount() == rows && list->childCount() == (rows + 1) * (columns + 1), "the list says how many cells it has");
+        const int rows = view->model()->rowCount();
+        QList<int> columns;
+        for (int column = 0; column < view->model()->columnCount(); ++column)
+            if (!view->isColumnHidden(column)) columns << column;
+        const int seen = view->rowAt(view->viewport()->height() - 1) < 0 ? rows : view->rowAt(view->viewport()->height() - 1) + 1;
+        ctx.check(cells && cells->rowCount() == rows && list->childCount() == (seen + 1) * columns.size(), "the list says how many rows it has, and its children are the headings and what is on the screen");
         int shown = 0, wrong = 0;
         for (int at = 0; cells && at < list->childCount(); ++at) {
             QAccessibleInterface *cell = list->child(at);
             if (!cell) continue;
             ++shown;
-            const int row = at / (columns + 1) - 1, column = at % (columns + 1) - 1;
+            const int row = int(at / columns.size()) - 1, column = columns[at % columns.size()];
             const QString text = row < 0 ? view->model()->headerData(column, Qt::Horizontal).toString() : view->model()->index(row, column).data().toString();
             if (list->indexOfChild(cell) != at || view->isColumnHidden(column) || cell->state().invisible || cell->text(QAccessible::Name) != text || cell->parent() != list) ++wrong;
         }
-        int visible = 0;
-        for (int column = 0; column < columns; ++column) visible += view->isColumnHidden(column) ? 0 : 1;
-        ctx.check(shown == (rows + 1) * visible && wrong == 0, "and has only the headings and cells that are shown, each with its text");
+        ctx.check(shown == (seen + 1) * columns.size() && wrong == 0, "and has only the headings and cells that are shown, each with its text");
         QAccessibleSelectionInterface *selection = list ? list->selectionInterface() : nullptr;
         view->clearSelection();
         const bool chosen = selection && selection->select(cells->cellAt(1, ResultModel::Name)) && window.selectedCount() == 1 && cells->selectedRows() == QList<int>{1} && cells->isRowSelected(1);
         ctx.check(chosen && selection->clear() && window.selectedCount() == 0, "a row can be selected through it");
+    }
+    // A program that goes from child to child through a million rows is done at once, and reaches what is selected far away.
+    {
+        struct Million : QAbstractTableModel {
+            int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : 1000000; }
+            int columnCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : 80; }
+            QVariant data(const QModelIndex &at, int role) const override { return role == Qt::DisplayRole ? QVariant(QStringLiteral("%1/%2").arg(at.row()).arg(at.column())) : QVariant(); }
+        } model;
+        ResultsAccessible::Table view;
+        ResultsAccessible::describe(&view);
+        view.setSelectionBehavior(QAbstractItemView::SelectRows);
+        view.setModel(&model);
+        for (int column = 4; column < 80; ++column) view.hideColumn(column);
+        view.resize(600, 400);
+        view.setAttribute(Qt::WA_DontShowOnScreen);
+        view.show();
+        pump();
+        QAccessibleInterface *list = QAccessible::queryAccessibleInterface(&view);
+        const auto walk = [&] {
+            int steps = 0;
+            QAccessibleInterface *cell = list->child(0);
+            for (; cell && steps < 5000; ++steps) cell = list->child(list->indexOfChild(cell) + 1);
+            return steps;
+        };
+        const int top = walk();
+        view.scrollTo(model.index(700000, 0), QAbstractItemView::PositionAtTop);
+        const int far = walk();
+        QAccessibleInterface *there = list->child(4);
+        ctx.check(top > 4 && top < 1000 && far > 4 && far < 1000 && there && there->text(QAccessible::Name) == QStringLiteral("700000/0"),
+                  qPrintable(QStringLiteral("going through all children of a list of a million rows ends at once (%1 and %2 steps)").arg(top).arg(far)));
+        view.selectionModel()->select(model.index(5, 0), QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        const QList<QAccessibleInterface *> chosen = list->selectionInterface()->selectedItems();
+        ctx.check(chosen.size() == 4 && chosen.first()->text(QAccessible::Name) == QStringLiteral("5/0") && chosen.first()->state().offscreen && chosen.first()->parent() == list &&
+                      list->tableInterface()->cellAt(999999, 3) && list->tableInterface()->cellAt(999999, 3)->text(QAccessible::Name) == QStringLiteral("999999/3"),
+                  "and a selected cell that is off the screen is still told, as is any cell asked for by its place");
     }
 #endif
     // Beside the rows, and with the menu key.
