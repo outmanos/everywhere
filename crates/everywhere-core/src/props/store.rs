@@ -176,6 +176,75 @@ impl PropStore {
         });
     }
 
+    /// Gives the records that `follow` let go to the entries their files have since a folder above them was renamed or
+    /// moved, so they are not read again. `moves` are old and new paths as `find_paths` takes them, in the order they
+    /// happened. Left to be read are a file that was renamed itself (programs that write tags rename files as well, and may
+    /// set the date back), one whose size or date is another one now, and one `keep` refuses (by its old path and its
+    /// entry). Returns how many were found again.
+    pub fn follow_moves(
+        &mut self,
+        index: &Index,
+        moves: &[(Vec<u8>, Vec<u8>)],
+        keep: impl Fn(&[u8], u32) -> bool,
+    ) -> usize {
+        let mut from: HashMap<&[u8], Vec<(usize, &[u8])>> = HashMap::new();
+        for (n, (old, new)) in moves.iter().enumerate() {
+            from.entry(old).or_default().push((n, new));
+        }
+        let moved = |path: &[u8]| -> Option<Vec<u8>> {
+            let (mut at, mut next) = (path.to_vec(), 0);
+            // The first move from here on of the file or of a folder it is in, then the next one after that.
+            loop {
+                let ends = (1..at.len()).filter(|&end| at[end] == b'/').chain([at.len()]);
+                let first = ends
+                    .filter_map(|end| {
+                        let all = from.get(&at[..end])?;
+                        all.iter().find(|&&(n, _)| n >= next).map(|&(n, new)| (n, end, new))
+                    })
+                    .min_by_key(|&(n, ..)| n);
+                let Some((n, end, new)) = first else { break };
+                if end == at.len() {
+                    return None;
+                }
+                at = [new, &at[end..]].concat();
+                next = n + 1;
+            }
+            (next > 0).then_some(at)
+        };
+        let gone: Vec<(usize, Vec<u8>)> = self
+            .records
+            .par_iter()
+            .enumerate()
+            .filter(|(_, record)| record.id == NO_ENTRY)
+            .filter_map(|(pos, record)| Some((pos, moved(&record.path)?)))
+            .collect();
+        let paths: Vec<&[u8]> = gone.iter().map(|(_, path)| path.as_slice()).collect();
+        let mut count = 0;
+        for (id, &(pos, _)) in index.find_paths(&paths).into_iter().zip(&gone) {
+            let Some(id) = id.filter(|&id| !index.is_deleted(id) && !index.is_dir(id)) else { continue };
+            let record = &self.records[pos];
+            if (record.props.size, record.props.mtime) != (index.size(id), index.content_date(id))
+                || !self.is_stale(index, id)
+                || !keep(&record.path, id)
+            {
+                continue;
+            }
+            self.forget(id);
+            let record = &mut self.records[pos];
+            let before = record.bytes();
+            let owner = std::mem::replace(&mut record.owner, index.perm(id).uid);
+            (record.id, record.path) = (id, index.lookup_path(id).into());
+            let after = record.bytes();
+            self.dead = self.dead.saturating_sub(before);
+            let used = self.used.entry(owner).or_default();
+            *used = used.saturating_sub(before);
+            *self.used.entry(self.records[pos].owner).or_default() += after;
+            self.by_id.insert(id, pos as u32);
+            count += 1;
+        }
+        count
+    }
+
     /// Lets go of the record of entry `id`, so it is read again (its `.metadata.efu` changed). The record itself stays
     /// until the next `attach`, which keeps the later one of a path recorded twice.
     pub fn forget(&mut self, id: u32) {
@@ -716,6 +785,82 @@ mod tests {
         assert_eq!(all(&store), [y, again]);
         store.forget(y);
         assert_eq!(all(&store), [again]);
+    }
+
+    /// The tags of what is in a folder that was renamed or moved come along, and only those.
+    #[test]
+    fn records_follow_the_folder_their_file_is_in() {
+        let root = if cfg!(windows) { "C:" } else { "" };
+        let at = |name: &str| format!("{root}/{name}").into_bytes();
+        let file = |name: &str, size: u64| {
+            let Change::Upsert { mtime, flags, perm, stamps, .. } = upsert("") else { unreachable!() };
+            Change::Upsert { path: at(name), size, mtime, flags, perm, stamps }
+        };
+        let folder = |name: &str| {
+            let Change::Upsert { mtime, perm, stamps, .. } = upsert("") else { unreachable!() };
+            Change::Upsert { path: at(name), size: 0, mtime, flags: crate::FLAG_DIR, perm, stamps }
+        };
+        let gone = |name: &str| Change::Remove { path: at(name) };
+        let mut b = IndexBuilder::new();
+        b.push(format!("{root}/").as_bytes(), NO_PARENT, 0, 0, crate::FLAG_DIR).unwrap();
+        let (index, _) = b.build().apply(&[
+            folder("a"),
+            folder("a/in"),
+            file("a/in/one.mp3", 1),
+            file("a/two.mp3", 2),
+            file("ab.mp3", 3),
+            file("old.mp3", 4),
+        ]);
+        let id = |index: &Index, name: &str| index.find_paths(&[&at(name)])[0];
+        let mut store = PropStore::new();
+        for name in ["a/in/one.mp3", "a/two.mp3", "ab.mp3", "old.mp3"] {
+            let id = id(&index, name).unwrap();
+            store.insert(
+                &index,
+                id,
+                Props { size: index.size(id), mtime: index.content_date(id), ..titled(name) },
+            );
+        }
+        // a is b, then c/b; two.mp3 is another file by then, and old.mp3 was renamed itself.
+        let moves = [(at("a"), at("b")), (at("old.mp3"), at("new.mp3")), (at("b"), at("c/b"))];
+        let (index, _) = index.apply(&[
+            gone("a"),
+            gone("old.mp3"),
+            folder("c"),
+            folder("c/b"),
+            folder("c/b/in"),
+            file("c/b/in/one.mp3", 1),
+            file("c/b/two.mp3", 9),
+            file("new.mp3", 4),
+        ]);
+        store.follow(&index);
+        assert_eq!(store.clone().follow_moves(&index, &moves, |_, _| false), 0, "refused");
+        assert_eq!(store.follow_moves(&index, &moves, |old, _| old == at("a/in/one.mp3")), 1);
+        let has = |store: &PropStore, name: &str| title(store, id(&index, name).unwrap()).map(str::to_owned);
+        assert_eq!(has(&store, "c/b/in/one.mp3").as_deref(), Some("a/in/one.mp3"));
+        assert_eq!(
+            has(&store, "ab.mp3").as_deref(),
+            Some("ab.mp3"),
+            "not in a, whatever its name begins with"
+        );
+        assert!(has(&store, "c/b/two.mp3").is_none() && has(&store, "new.mp3").is_none());
+        // By its new path from now on.
+        store.attach(&index);
+        assert_eq!(has(&store, "c/b/in/one.mp3").as_deref(), Some("a/in/one.mp3"));
+        // Two folders that change places.
+        let swapped = [(at("x"), at("tmp")), (at("y"), at("x")), (at("tmp"), at("y"))];
+        let mut b = IndexBuilder::new();
+        b.push(format!("{root}/").as_bytes(), NO_PARENT, 0, 0, crate::FLAG_DIR).unwrap();
+        let (index, _) = b.build().apply(&[folder("x"), folder("y"), file("x/1.mp3", 1), file("y/2.mp3", 2)]);
+        let mut store = PropStore::new();
+        for (name, size) in [("x/1.mp3", 1), ("y/2.mp3", 2)] {
+            store.insert(&index, index.find_paths(&[&at(name)])[0].unwrap(), Props { size, ..titled(name) });
+        }
+        let (index, _) = index.apply(&[gone("x"), gone("y")]);
+        let (index, _) = index.apply(&[folder("x"), folder("y"), file("x/2.mp3", 2), file("y/1.mp3", 1)]);
+        store.follow(&index);
+        assert_eq!(store.follow_moves(&index, &swapped, |_, _| true), 2);
+        assert_eq!(title(&store, index.find_paths(&[&at("y/1.mp3")])[0].unwrap()), Some("x/1.mp3"));
     }
 
     /// #336: tags changed by a program that sets the date modified back, in a file that stays as long as it was.

@@ -1876,6 +1876,13 @@ impl MetadataFiles {
         !self.folders.is_empty() && self.above(index, id).next().is_some()
     }
 
+    /// Whether a metadata file is, or was when they were last looked at, in a folder above this path (`/` between names).
+    pub(crate) fn covers_path(&self, path: &[u8]) -> bool {
+        self.seen
+            .values()
+            .any(|seen| path.starts_with(&seen.folder) && matches!(path.get(seen.folder.len()), Some(b'/')))
+    }
+
     /// The metadata files above entry `id`, nearest first, with the entry's name relative to each one's folder.
     fn above<'a>(
         &'a self,

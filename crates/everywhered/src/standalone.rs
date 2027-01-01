@@ -30,6 +30,9 @@ use crate::local::{self, Journal, KeptHashes, Limits, LocalReader, RunBook, Stop
 #[cfg(not(windows))]
 use everywhere_core::{WalkOptions, walk};
 
+/// A version of the index, and the old and the new path of what was renamed or moved by then.
+type Moved = (u64, Vec<u8>, Vec<u8>);
+
 #[derive(Default)]
 struct Snapshot {
     index: Option<Index>,
@@ -177,6 +180,9 @@ pub(crate) struct FolderIndex {
     props_dirty: AtomicBool,
     /// Where the property reader goes on from: it walks the index a batch at a time.
     props_cursor: AtomicU32,
+    /// Renames and moves the watcher saw whose properties have not followed yet (`follow_moves`), each with the version
+    /// that has it.
+    props_moved: Mutex<Vec<Moved>>,
     /// Searches that read properties themselves now (`read_properties_for`): the property reader waits for them.
     props_asked: AtomicUsize,
     /// The `.metadata.efu` files whose values the property reader puts over what it reads.
@@ -331,6 +337,7 @@ impl FolderIndex {
             props_file,
             props_dirty: AtomicBool::new(false),
             props_cursor: AtomicU32::new(0),
+            props_moved: Mutex::default(),
             props_asked: AtomicUsize::new(0),
             metadata_files: Mutex::new(local::MetadataFiles::default()),
             prop_sources: RwLock::new(Arc::default()),
@@ -917,15 +924,16 @@ impl FolderIndex {
         /// Read side by side, and kept together.
         const PART: usize = 64;
         let Some(index) = snapshot.index.as_ref() else { return false };
-        {
+        let unread = |ids: &mut Vec<u32>| {
             let props = self.props_for(snapshot);
             ids.retain(|&id| {
                 local::property_extension(index, id).is_some()
                     && props.is_stale(index, id)
                     && self.property_wanted(index, id, &index.path_bytes(id))
             });
-        }
-        if ids.is_empty() {
+            ids.is_empty()
+        };
+        if unread(&mut ids) {
             return false;
         }
         struct Asked<'a>(&'a AtomicUsize);
@@ -936,11 +944,14 @@ impl FolderIndex {
         }
         self.props_asked.fetch_add(1, Ordering::AcqRel);
         let _asked = Asked(&self.props_asked);
-        stop.enter(PHASE_QUERYING, ids.len() as u64);
         let settings = self.prop_rules.read().unwrap_or_else(|e| e.into_inner()).0.clone();
         let sources = Arc::clone(&self.prop_sources.read().unwrap_or_else(|e| e.into_inner()));
         let metadata = self.metadata_files.lock().unwrap_or_else(|e| e.into_inner());
-        let mut any = false;
+        let mut any = self.follow_moves(snapshot, &metadata);
+        if any && unread(&mut ids) {
+            return true;
+        }
+        stop.enter(PHASE_QUERYING, ids.len() as u64);
         for part in ids.chunks(PART) {
             if stop.asked.load(Ordering::Acquire) {
                 break;
@@ -1016,6 +1027,8 @@ impl FolderIndex {
             return false;
         }
         let mut metadata = self.metadata_files.lock().unwrap_or_else(|e| e.into_inner());
+        // Before what is new is looked at: it may be known from another place.
+        self.follow_moves(&snapshot, &metadata);
         // Finding the metadata files is a pass over every name and a look at each on the disk: only when one of them may
         // have changed.
         let same = few.as_ref().is_some_and(|ids| metadata.untouched(index, ids, &sources));
@@ -1665,11 +1678,80 @@ impl FolderIndex {
     /// `apply_live`, with the renames and moves among the changes (old path, new path): each is journaled as one
     /// entry that keeps where the item was, instead of a deletion and a creation.
     #[cfg_attr(not(windows), allow(dead_code))]
-    pub(crate) fn apply_live_moved(&self, changes: Vec<Change>, renames: Vec<(Vec<u8>, Vec<u8>)>) {
-        if !renames.is_empty() {
-            self.renames.lock().unwrap_or_else(|error| error.into_inner()).extend(renames);
+    pub(crate) fn apply_live_moved(&self, mut changes: Vec<Change>, renames: Vec<(Vec<u8>, Vec<u8>)>) {
+        /// More than this are not worth following; what they moved is read again.
+        const MOST: usize = 100_000;
+        if renames.is_empty() {
+            return self.apply_live(changes);
         }
+        self.keep_change_dates(&mut changes, &renames);
+        self.renames.lock().unwrap_or_else(|error| error.into_inner()).extend(renames.iter().cloned());
         self.apply_live(changes);
+        let version = self.current.read().unwrap_or_else(|error| error.into_inner()).version;
+        let mut moved = self.props_moved.lock().unwrap_or_else(|error| error.into_inner());
+        if moved.len() < MOST {
+            moved.extend(renames.into_iter().map(|(old, new)| (version, old, new)));
+        }
+    }
+
+    /// The date a file changed is not looked up for live changes. In a folder that was moved it is the one it was, for
+    /// files that are as they were: with it they are known to be the same ones, and their properties follow them.
+    fn keep_change_dates(&self, changes: &mut [Change], renames: &[(Vec<u8>, Vec<u8>)]) {
+        let current = Arc::clone(&self.current.read().unwrap_or_else(|error| error.into_inner()));
+        let Some(index) = current.index.as_ref() else { return };
+        let olds: std::collections::HashMap<&[u8], &[u8]> =
+            renames.iter().map(|(old, new)| (new.as_slice(), old.as_slice())).collect();
+        let mut of = Vec::new();
+        for (n, change) in changes.iter().enumerate() {
+            let Change::Upsert { path, flags, stamps, .. } = change else { continue };
+            if stamps.changed != 0 || flags & everywhere_core::FLAG_DIR != 0 {
+                continue;
+            }
+            let ends = (1..path.len()).filter(|&end| path[end] == b'/');
+            if let Some(old) =
+                ends.rev().find_map(|end| olds.get(&path[..end]).map(|old| [old, &path[end..]].concat()))
+            {
+                of.push((n, old));
+            }
+        }
+        let paths: Vec<&[u8]> = of.iter().map(|(_, old)| old.as_slice()).collect();
+        for (id, &(n, _)) in index.find_paths(&paths).into_iter().zip(&of) {
+            if let (Some(id), Change::Upsert { size, mtime, stamps, .. }) = (id, &mut changes[n])
+                && (*size, *mtime) == (index.size(id), index.mtime(id))
+            {
+                stamps.changed = index.changed(id);
+            }
+        }
+    }
+
+    /// Gives what was read of files to the places they have since a folder above them was moved. Where metadata files
+    /// give values by the folder, it is read again.
+    fn follow_moves(&self, snapshot: &Snapshot, metadata: &local::MetadataFiles) -> bool {
+        let Some(index) = snapshot.index.as_ref() else { return false };
+        let moves: Vec<_> = {
+            let mut moved = self.props_moved.lock().unwrap_or_else(|error| error.into_inner());
+            // A later index has the rest.
+            moved
+                .extract_if(.., |(version, ..)| *version <= snapshot.version)
+                .map(|(_, old, new)| (old, new))
+                .collect()
+        };
+        if moves.is_empty() {
+            return false;
+        }
+        drop(self.props_for(snapshot));
+        let mut store = self.props.write().unwrap_or_else(|error| error.into_inner());
+        if self.props_scan.load(Ordering::Acquire) != snapshot.scan {
+            return false;
+        }
+        let keep =
+            |old: &[u8], id: u32| !metadata.covers_path(old) && !metadata.covers_path(&index.lookup_path(id));
+        let found = store.follow_moves(index, &moves, keep) > 0;
+        if found {
+            self.props_dirty.store(true, Ordering::Release);
+            self.props_generation.fetch_add(1, Ordering::AcqRel);
+        }
+        found
     }
 
     /// Reads again the places whose day and hour came since they were last read so, and keeps when. One seen for the
@@ -5676,6 +5758,52 @@ f: network
         while state.read_properties() {}
         assert_eq!(names("audio-sample-rate:22050"), ["low.wav"], "a changed file is read again");
         assert!(names("audio-sample-rate:8000").is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// What was read of the files in a folder comes along when it is renamed or moved. The new places are not on the disk
+    /// here, so nothing can be read there.
+    #[test]
+    fn properties_follow_a_moved_folder() {
+        let base = std::env::temp_dir().join(format!("everywhere-props-moved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("album")).unwrap();
+        std::fs::write(base.join("album").join("one.wav"), wav(8000, 1)).unwrap();
+        std::fs::write(base.join("album").join("two.wav"), wav(8000, 1)).unwrap();
+        let state = folder_index(Some(base.clone()), None);
+        assert_eq!(state.rescan(), Response::Done);
+        wait_for_scan(&state);
+        while state.read_properties() {}
+        let at = |name: &str| base.join(name).to_string_lossy().replace('\\', "/").into_bytes();
+        let move_to = |from: &str, to: &str, two: u64| {
+            let current = Arc::clone(&state.current.read().unwrap());
+            let index = current.index.as_ref().unwrap();
+            let mut changes = vec![Change::Remove { path: at(from) }];
+            for name in ["", "/one.wav", "/two.wav"] {
+                let id = index.find_paths(&[&at(&format!("{from}{name}"))])[0].unwrap();
+                changes.push(Change::Upsert {
+                    path: at(&format!("{to}{name}")),
+                    size: index.size(id) + if name == "/two.wav" { two } else { 0 },
+                    mtime: index.mtime(id),
+                    flags: index.flags(id),
+                    perm: index.perm(id),
+                    // As a watch has it.
+                    stamps: everywhere_core::Stamps { changed: 0, ..index.stamps(id) },
+                });
+            }
+            drop(current);
+            state.apply_live_moved(changes, vec![(at(from), at(to))]);
+        };
+        // Whether the property reader or a search comes first.
+        move_to("album", "other", 0);
+        while state.read_properties() {}
+        assert_eq!(search_paths(&state, "audio-sample-rate:8000").len(), 2);
+        move_to("other", "third", 0);
+        let found = search_paths(&state, "audio-sample-rate:8000");
+        assert!(found.len() == 2 && found.iter().all(|path| path.contains("third")), "{found:?}");
+        // One that is not the same any more is read where it is now.
+        move_to("third", "last", 1);
+        assert_eq!(search_paths(&state, "audio-sample-rate:8000").len(), 1);
         let _ = std::fs::remove_dir_all(&base);
     }
 
