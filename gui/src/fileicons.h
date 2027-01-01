@@ -36,6 +36,10 @@ public:
     // For tests: how often an icon was asked for a picture.
     int asked() const { return m_asked; }
 
+    // What the system shows for folders and for files of no known type, once the first list has asked for them: asking
+    // takes long, and each window and pane has a list.
+    QIcon folder, file;
+
 signals:
     // Own icons have arrived since the last time.
     void ready();

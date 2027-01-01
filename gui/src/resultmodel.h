@@ -219,6 +219,11 @@ public:
     bool lastSearchWasInPlace() const { return m_lastInPlace; }
     // Display an already loaded local pane immediately; the next search verifies it in place.
     bool seedSnapshot(const ResultModel &source);
+    // No rows, until the search that is running has its own.
+    void clearList();
+    // The thumbnail of the file in row `at`, for a drag of `count` files; null when it has none. One that is not there yet
+    // is waited for, `wait` milliseconds at most.
+    QPixmap dragPicture(int at, int count, int wait = 250);
     // Asks the service to stop the searches it has under way for this user (the answer is an error "cancelled").
     void cancelSearch();
     // How many times a search was asked to stop (for tests).

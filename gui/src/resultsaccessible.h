@@ -31,5 +31,6 @@ protected:
         if (tellSelected(this, selected, deselected)) QAbstractItemView::selectionChanged(selected, deselected);
         else QTableView::selectionChanged(selected, deselected);
     }
+    void startDrag(Qt::DropActions actions) override;
 };
 }  // namespace ResultsAccessible

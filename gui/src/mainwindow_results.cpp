@@ -324,8 +324,17 @@ void MainWindow::onSelectionRestored(const ev::Ranges &ranges) {
 void MainWindow::onSearchProgress(quint64 done, quint64 total, int phase) {
     m_phase = phase;
     if (!m_model->isSearching() || m_quietSearch || ev::Client::held()) return;
-    // The service tells of a search after a quarter of a second. (With no list yet the window says so at once.)
-    if (!m_resultsKey.isEmpty() && m_model->searchingFor() < SlowSearchMs) return;
+    // The service tells of a search after a quarter of a second.
+    if (m_model->searchingFor() < SlowSearchMs) return;
+    // What another text or filter found is not what is being looked for; the same files in a new order stay.
+    const auto asked = [](const QString &key) { return key.section(QLatin1Char('\x1f'), 0, 1); };
+    if (m_model->rowCount() > 0 && asked(m_resultsPlainKey) != asked(m_runningPlainKey)) {
+        m_view->clearSelection();
+        m_anchor = QModelIndex();
+        m_model->clearList();
+        m_resultsKey.clear();
+        m_resultsPlainKey.clear();
+    }
     m_progress->show();
     m_loadingLabel->hide();  // the bar says it already
     // Without a total the bar just shows that something is going on.
@@ -435,7 +444,7 @@ void MainWindow::runSearch(bool keep) {
                     sortKey(), refresh);
     // A window with no list yet (just opened, the service still loading its index) says it is searching at once, not
     // after the moment a quick search would take: an empty table and a blank status bar look like nothing is there.
-    if (m_resultsKey.isEmpty() && !refresh) onSearchProgress(0, 0, 0);
+    if (m_resultsKey.isEmpty() && !refresh && !ev::Client::held()) setStatus(I18n::text("Querying..."), false);
 }
 
 void MainWindow::onSearchFinished(bool ok, const QString &error, qint64 milliseconds) {
@@ -462,6 +471,7 @@ void MainWindow::onSearchFinished(bool ok, const QString &error, qint64 millisec
     // The list on screen, and what is selected in it, is still that of another search: a refresh does not carry it into
     // the list of this one when that can be had.
     if (!ok && !m_keepSelection) m_typed = true;
+    if (!ok) m_filterScroll = -1;
     if (!ok && error == QLatin1String(ev::CancelledError)) {
         // What is on screen stays; the box may say something else now.
         m_keepSelection = false;
@@ -485,6 +495,8 @@ void MainWindow::onSearchFinished(bool ok, const QString &error, qint64 millisec
     m_serviceDown = false;
     m_resultsKey = m_runningKey;
     m_resultsPlainKey = m_runningPlainKey;
+    m_shownText = m_search->text();
+    const int filterScroll = std::exchange(m_filterScroll, -1);
     QScrollBar *bar = activeView()->verticalScrollBar();
     // Back on a tab: the list goes where it was left, and what was selected is selected again, as long as the list was
     // made by the same search: the same files, wherever they are now.
@@ -529,6 +541,8 @@ void MainWindow::onSearchFinished(bool ok, const QString &error, qint64 millisec
         // replaced goes back to where it was just before it was emptied.
         if (!m_model->lastSearchWasInPlace()) bar->setValue(qMin(m_scrollBeforeReset >= 0 ? m_scrollBeforeReset : m_restoreScroll, bar->maximum()));
         m_restoreScroll = -1;
+    } else if (filterScroll >= 0) {
+        bar->setValue(qMin(filterScroll, bar->maximum()));
     } else if (m_options.resetScrollOnSearch) {
         activeView()->scrollToTop();
     } else {

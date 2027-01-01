@@ -729,6 +729,8 @@ private:
     bool m_omit = false, m_tempOmit = false;
     QString m_resultsPlainKey, m_runningPlainKey;
     int m_scrollBeforeReset = -1;
+    int m_filterScroll = -1;  // where the list was when another filter was chosen, which keeps it there
+    QString m_shownText;      // of the search box, when the list came
     QElapsedTimer m_lastScroll;
     QList<Omission> m_tempOmissions;
     void updateOmitLabels();

@@ -25,6 +25,8 @@ public:
     // thumbnails get, and made smaller here: a file that has shown one shows it in every other size at once. Files that cannot be read stay null; of one that is not a
     // picture the desktop may make a thumbnail later, so that is looked for again after a while.
     QPixmap lookup(const QString &path, qint64 stamp, int px, qreal ratio = 1);
+    // Whether it is being read.
+    bool isPending(const QString &path, qint64 stamp) const { return m_pending.contains(key(path, stamp)); }
     static constexpr int Largest = 256;  // what is read, before the ratio
     // Where the finished thumbnails are kept between runs (a small PNG for each, named from the file's path, size
     // and time); empty turns that off. The default is a folder in the user's cache. A cache bigger than 400 MB is

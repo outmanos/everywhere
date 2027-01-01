@@ -18,9 +18,11 @@
 #ifdef Q_OS_WIN
 #include <windows.h>
 #include <shellapi.h>
-#include <QPainter>
 #include <QPainterPath>
 #endif
+#include <QPainter>
+#include <QPalette>
+#include <QPointer>
 #include <QLocale>
 #include <QMimeDatabase>
 #include <QStyle>
@@ -67,12 +69,18 @@ ResultModel::ResultModel(const QString &socketPath, QObject *parent) : QAbstract
     m_folderIcon = QIcon::fromTheme(QStringLiteral("folder"), QApplication::style()->standardIcon(QStyle::SP_DirIcon));
     m_fileIcon = QApplication::style()->standardIcon(QStyle::SP_FileIcon);
 #ifdef Q_OS_WIN
-    const QFileIconProvider nativeIcons;
-    if (const QIcon folder = nativeIcons.icon(QFileIconProvider::Folder); !folder.isNull()) m_folderIcon = folder;
-    if (const QIcon file = nativeIcons.icon(QFileIconProvider::File); !file.isNull()) m_fileIcon = file;
-    if (m_folderIcon.isNull() || m_folderIcon.pixmap(16).toImage() == m_fileIcon.pixmap(16).toImage())
-        m_folderIcon = folderFallback();
     m_fileIcons = FileIcons::shared();
+    if (m_fileIcons->folder.isNull()) {
+        const QFileIconProvider nativeIcons;
+        if (const QIcon folder = nativeIcons.icon(QFileIconProvider::Folder); !folder.isNull()) m_folderIcon = folder;
+        if (const QIcon file = nativeIcons.icon(QFileIconProvider::File); !file.isNull()) m_fileIcon = file;
+        if (m_folderIcon.isNull() || m_folderIcon.pixmap(16).toImage() == m_fileIcon.pixmap(16).toImage())
+            m_folderIcon = folderFallback();
+        m_fileIcons->folder = m_folderIcon;
+        m_fileIcons->file = m_fileIcon;
+    }
+    m_folderIcon = m_fileIcons->folder;
+    m_fileIcon = m_fileIcons->file;
     connect(m_fileIcons.get(), &FileIcons::ready, this, [this] {
         if (rowCount() > 0) emit dataChanged(index(0, Name), index(rowCount() - 1, Name), {Qt::DecorationRole});
     });
@@ -349,6 +357,24 @@ bool ResultModel::applyUpdate(const ev::Update &u) {
 void ResultModel::setMatchOverride(int options) { m_worker->setMatchOverride(options); }
 void ResultModel::setSortOverride(quint64 packed) { m_worker->setSortOverride(packed); }
 void ResultModel::setSortProperty(const QString &name) { m_worker->setSortProperty(name); }
+
+void ResultModel::clearList() {
+    if (m_total == 0) return;
+    beginResetModel();
+    m_generation = 0;  // pages still on their way are of no list
+    m_total = 0;
+    for (auto *pages : {&m_hashes, &m_staleHashes}) pages->clear();
+    m_pages.clear();
+    m_order.clear();
+    m_dirty.clear();
+    m_pending.clear();
+    m_wanted.clear();
+    m_hashWanted.clear();
+    m_refusedHashes.clear();
+    m_retries.clear();
+    m_inflight = m_hashInflight = -1;
+    endResetModel();
+}
 
 bool ResultModel::seedSnapshot(const ResultModel &source) {
     if (&source == this || source.isRemote() || isRemote() ||
@@ -1368,6 +1394,42 @@ std::atomic_bool g_dragPathAsText{false};
 }
 
 void ResultModel::setDragPathAsText(bool on) { g_dragPathAsText = on; }
+
+QPixmap ResultModel::dragPicture(int at, int count, int wait) {
+    constexpr int px = 96;
+    const ev::Row *r = at >= 0 && at < rowCount() && m_dragColumn != Path ? loadedRow(at) : nullptr;
+    if (!r || r->isDir() || !r->remoteUrl.isEmpty() || !readsRowFiles(true)) return {};
+    const QString path = ev::decodePath(r->path);
+    if (m_noThumbnail.color(path, false).isValid()) return {};
+    const qint64 stamp = r->changed ? r->changed : r->mtime;
+    const qreal ratio = qApp->devicePixelRatio();
+    QPixmap picture = m_thumbs->lookup(path, stamp, px, ratio);
+    if (picture.isNull() && m_thumbs->isPending(path, stamp)) {
+        QEventLoop loop;
+        connect(m_thumbs, &Thumbnails::ready, &loop, &QEventLoop::quit);
+        connect(this, &QObject::destroyed, &loop, &QEventLoop::quit);
+        QTimer::singleShot(wait, &loop, &QEventLoop::quit);
+        const QPointer<ResultModel> alive(this);
+        loop.exec(QEventLoop::ExcludeUserInputEvents);
+        if (!alive) return {};
+        picture = m_thumbs->lookup(path, stamp, px, ratio);
+    }
+    if (picture.isNull() || count < 2) return picture;
+    // How many files go with it.
+    QPainter painter(&picture);
+    painter.setRenderHint(QPainter::Antialiasing);
+    const QString text = QLocale().toString(count);
+    const QSizeF size = picture.deviceIndependentSize();
+    const QFontMetricsF metrics(painter.font());
+    const qreal high = metrics.height() + 4, wide = qMin(size.width(), qMax(high, metrics.horizontalAdvance(text) + 12));
+    const QRectF badge(size.width() - wide, size.height() - high, wide, high);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QApplication::palette().highlight());
+    painter.drawRoundedRect(badge, 3, 3);
+    painter.setPen(QApplication::palette().highlightedText().color());
+    painter.drawText(badge, Qt::AlignCenter, text);
+    return picture;
+}
 
 QMimeData *ResultModel::mimeData(const QModelIndexList &indexes) const {
     if (m_dragColumn == Path && g_dragPathAsText) {

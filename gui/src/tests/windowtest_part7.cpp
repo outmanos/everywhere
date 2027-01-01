@@ -3710,5 +3710,52 @@ void section95(WindowTestContext &ctx) {
         ctx.check(before <= fits && fits >= qMin(150, made->filterBox()->fontMetrics().horizontalAdvance(QStringLiteral("Media (Visual)")) + 20) && most == 150 && made->searchBox()->width() > most,
                   "the filter box is as wide as the names of the filters, up to a limit");
     }
+    // Another filter leaves the list where it was, as far as it is long enough; another text shows its start.
+    if (made) {
+        made->setFilter(0);
+        made->setQuery(QStringLiteral("e"));
+        made->runSearch();
+        until([&] { return !made->model()->isSearching(); }, 5000);
+        QScrollBar *bar = made->view()->verticalScrollBar();
+        const int there = qMin(40, bar->maximum());
+        bar->setValue(there);
+        made->setFilter(made->filterCount() - 1);
+        until([&] { return !made->model()->isSearching(); }, 5000);
+        const int after = bar->value();
+        made->setQuery(QStringLiteral("a"));
+        made->runSearch();
+        until([&] { return !made->model()->isSearching(); }, 5000);
+        ctx.check(there > 0 && after == there && bar->value() == 0, "another filter keeps the place in the list, another text goes to its start");
+        // A search that takes long empties the list of the one before; the same files in another order stay.
+        made->model()->clearList();
+        ctx.check(made->model()->rowCount() == 0 && made->model()->loadedRow(0) == nullptr, "the list can be emptied while a search runs");
+        made->runSearch();
+        ctx.check(until([&] { return !made->model()->isSearching() && made->model()->rowCount() > 0; }, 5000), "and is filled again by it");
+    }
     delete made;
+    // A file with a thumbnail is dragged by it.
+    {
+        QTemporaryDir area;
+        QImage red(300, 200, QImage::Format_RGB32);
+        red.fill(Qt::red);
+        const QString picture = area.filePath(QStringLiteral("picture.png")), list = area.filePath(QStringLiteral("drag.efu"));
+        red.save(picture);
+        QFile file(list);
+        if (file.open(QIODevice::WriteOnly)) file.write("Filename,Size,Date Modified,Date Created,Attributes\r\n\"" + picture.toUtf8() + "\",1,,,0\r\n\"" + list.toUtf8() + "\",1,,,0\r\n");
+        file.close();
+        ctx.window.setQuery(QString());
+        ctx.window.openFileList(list);
+        until([&] { return !ctx.model->isSearching() && ctx.model->rowCount() == 2; }, 5000);
+        int at = -1;
+        for (int i = 0; i < ctx.model->rowCount(); ++i)
+            if (const ev::Row *r = ctx.model->row(i); r && ev::decodePath(r->path) == picture) at = i;
+        ctx.model->setFileListLook(false, true);
+        const QPixmap one = ctx.model->dragPicture(at, 1, 5000), two = ctx.model->dragPicture(at, 2, 5000);
+        std::printf("  dragged: row %d, %dx%d\n", at, one.width(), one.height());
+        ctx.check(at >= 0 && one.width() == 96 && qAbs(one.height() - 64) <= 1 && two.size() == one.size() && two.toImage() != one.toImage() && ctx.model->dragPicture(1 - at, 1, 0).isNull(),
+                  "a file dragged from the list has its thumbnail, and how many go with it");
+        ctx.model->setFileListLook(ctx.window.options().fileListIcons, ctx.window.options().fileListThumbnails);
+        ctx.window.openFileList(QString());
+        until([&] { return !ctx.model->isSearching(); }, 5000);
+    }
 }

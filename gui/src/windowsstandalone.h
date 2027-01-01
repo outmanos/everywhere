@@ -65,6 +65,7 @@ private:
     void readErrors();
     bool launch(Mode mode, const QString &folder, QString *error);
     bool saidReady();
+    QString whyNot() const;
     void look();
     void finish(const QString &error);
     std::function<void(const QString &)> m_done;

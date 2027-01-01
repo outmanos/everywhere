@@ -1555,6 +1555,8 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
         for (int i = 0; i < m_filterActions.size(); ++i) m_filterActions[i]->setChecked(i == now);
         syncFilterViews();
         updateTabTitle(m_currentTab);
+        if (m_search->text() != m_shownText) m_filterScroll = -1;
+        else if (m_filterScroll < 0) m_filterScroll = activeView()->verticalScrollBar()->value();
         applyFilterSettings(now);
         searchLive();
     });

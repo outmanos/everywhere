@@ -1,15 +1,19 @@
 #include "resultsaccessible.h"
+#include "resultmodel.h"
 
 #include <QAbstractItemView>
 #include <QAccessible>
 #include <QAccessibleWidget>
+#include <QDrag>
 #include <QHeaderView>
 #include <QItemSelectionModel>
+#include <QMimeData>
 #include <QPointer>
 #include <QTableView>
 #include <QWindow>
 
 #include <deque>
+#include <memory>
 #include <limits>
 
 namespace ResultsAccessible {
@@ -357,6 +361,29 @@ bool tellSelected(QAbstractItemView *view, const QItemSelection &selected, const
         tell(view, QAccessible::SelectionRemove, firstOf(deselected));
     }
     return true;
+}
+
+// A file with a thumbnail is dragged by it, as from the thumbnail view; anything else as Qt does it, by its row.
+void Table::startDrag(Qt::DropActions actions) {
+    auto *results = qobject_cast<ResultModel *>(model());
+    const QModelIndexList rows = selectionModel()->selectedRows();
+    if (results && !rows.isEmpty()) {
+        // First: the list may change while the picture is read.
+        std::unique_ptr<QMimeData> mime(results->mimeData(rows));
+        const QPointer<Table> alive(this);
+        const QPixmap picture = results->dragPicture(currentIndex().row(), static_cast<int>(rows.size()));
+        if (!alive) return;
+        if (mime && !picture.isNull()) {
+            auto *drag = new QDrag(this);
+            drag->setMimeData(mime.release());
+            drag->setPixmap(picture);
+            const QSizeF size = picture.deviceIndependentSize();
+            drag->setHotSpot(QPoint(qRound(size.width() / 2), qRound(size.height() * 0.8)));
+            drag->exec(actions, actions & Qt::CopyAction ? Qt::CopyAction : Qt::IgnoreAction);
+            return;
+        }
+    }
+    QTableView::startDrag(actions);
 }
 
 }  // namespace ResultsAccessible

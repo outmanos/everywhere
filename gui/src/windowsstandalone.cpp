@@ -382,6 +382,11 @@ void Backend::begin(Mode mode, const QString &folder, std::function<void(const Q
     else QTimer::singleShot(0, &m_process, [this] { look(); });
 }
 
+QString Backend::whyNot() const {
+    const QString why = m_process.errorString();
+    return m_process.error() == QProcess::FailedToStart ? QDir::toNativeSeparators(m_process.program()) + QStringLiteral(": ") + why : why;
+}
+
 bool Backend::saidReady() {
     while (m_process.canReadLine())
         if (m_process.readLine().trimmed() == "ready") return true;
@@ -396,7 +401,7 @@ void Backend::look() {
         finish(QString());
     } else if (m_process.state() == QProcess::NotRunning) {
         const QString details = QString::fromUtf8(m_process.readAllStandardError()).trimmed();
-        finish(details.isEmpty() ? m_process.errorString() : details);
+        finish(details.isEmpty() ? whyNot() : details);
     }
 }
 
@@ -444,7 +449,7 @@ bool Backend::start(Mode mode, const QString &folder, QString *error) {
         if (saidReady()) return m_ready = true;
     }
     const QString details = QString::fromUtf8(m_process.readAllStandardError()).trimmed();
-    *error = details.isEmpty() ? m_process.errorString() : details;
+    *error = details.isEmpty() ? whyNot() : details;
     stop();
     return false;
 }
