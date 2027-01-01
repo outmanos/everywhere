@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use crate::background::in_background;
+use crate::background::{as_scan, in_background};
 use everywhere_core::content::{Algo, ContentSource, ShellValue};
 use everywhere_core::exclude::Excludes;
 use everywhere_core::filelist::{self, FileList};
@@ -2191,35 +2191,41 @@ impl FolderIndex {
             // Fast reindexing: the drives that keep their part (taken once, by the first scan after the start).
             #[cfg(windows)]
             let reuse = std::mem::take(&mut *state.reuse.lock().unwrap_or_else(|error| error.into_inner()));
-            #[cfg(windows)]
-            let (result, again) = state.scan_drives(&reuse, &excludes);
+            let read = || {
+                #[cfg(windows)]
+                let (result, again) = state.scan_drives(&reuse, &excludes);
+                #[cfg(not(windows))]
+                let result = std::fs::read_dir(&root)
+                    .and_then(|_| walk(&root, &WalkOptions::default()).map(|(index, _)| index));
+                #[cfg(windows)]
+                let result = result.and_then(|index| state.with_extra(index));
+                let result =
+                    result.map(|index| if excludes.is_empty() { index } else { index.filtered(&excludes) });
+                // A volume that is not there keeps its entries from the last index, unless its kind's are removed.
+                #[cfg(windows)]
+                let result = result.and_then(|index| state.with_offline_volumes(index));
+                #[cfg(windows)]
+                let result = result.map(with_volume_labels);
+                let result = result.map(|mut index| {
+                    index.omit(state.omit.load(Ordering::Relaxed));
+                    index
+                });
+                #[cfg(not(windows))]
+                let again = false;
+                let snapshot = match result {
+                    Ok(index) => Snapshot::of(index),
+                    Err(error) => Snapshot { error: Some(error.to_string()), ..Snapshot::default() },
+                };
+                (snapshot, again)
+            };
+            // The very first list is waited for: all threads make it. Later the last one is searched meanwhile.
+            // The version and scan are given when it is served: live changes made new versions meanwhile.
+            #[cfg_attr(not(windows), allow(unused_variables))]
+            let (mut snapshot, again) = if first { read() } else { as_scan(read) };
             #[cfg(windows)]
             for drive in state.unread.lock().unwrap_or_else(|e| e.into_inner()).iter() {
                 marks.remove(drive);
             }
-            #[cfg(not(windows))]
-            let result = std::fs::read_dir(&root)
-                .and_then(|_| walk(&root, &WalkOptions::default()).map(|(index, _)| index));
-            #[cfg(windows)]
-            let result = result.and_then(|index| state.with_extra(index));
-            let result =
-                result.map(|index| if excludes.is_empty() { index } else { index.filtered(&excludes) });
-            // A volume that is not there keeps its entries from the last index, unless its kind's are removed.
-            #[cfg(windows)]
-            let result = result.and_then(|index| state.with_offline_volumes(index));
-            #[cfg(windows)]
-            let result = result.map(with_volume_labels);
-            let result = result.map(|mut index| {
-                index.omit(state.omit.load(Ordering::Relaxed));
-                index
-            });
-            // The version and scan are given when it is served: live changes made new versions meanwhile.
-            let mut snapshot = match result {
-                // The very first list is waited for: all threads make it. Later the last one is searched meanwhile.
-                Ok(index) if first => Snapshot::of(index),
-                Ok(index) => in_background(|| Snapshot::of(index)),
-                Err(error) => Snapshot { error: Some(error.to_string()), ..Snapshot::default() },
-            };
             // Keep what the scan found for the next start, before it is served. A scan that kept drives' parts is kept
             // later instead (`save_index`, once the changes meanwhile are in): the journals of those drives are not
             // read up to `marks` yet.
