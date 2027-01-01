@@ -654,6 +654,43 @@ pub(crate) fn collate_cmp(a: &[u8], b: &[u8]) -> Ordering {
     }
 }
 
+/// How an ASCII name begins, in twelve bytes (and four empty ones) that compare as `collate_cmp` compares the names:
+/// where they differ, so do the names. An end is 0, a number its length, its digits and how it is written.
+fn name_start(name: &[u8]) -> [u8; 16] {
+    let mut out = [0u8; 16];
+    let (mut at, mut i) = (0, 0);
+    let mut put = |byte: u8| {
+        if at < 12 {
+            out[at] = byte;
+            at += 1;
+        }
+        at < 12
+    };
+    while i < name.len() {
+        if name[i].is_ascii_digit() {
+            let (value, next) = digit_run(name, i);
+            // Any digit: no other character sorts between two of them. Too long a number ends what is compared here.
+            let length = u8::try_from(value.len()).unwrap_or(u8::MAX);
+            if !put(33) || !put(length) || length == u8::MAX || !value.iter().all(|&digit| put(digit)) {
+                break;
+            }
+            let written = u8::try_from(next - i).unwrap_or(u8::MAX);
+            if !put(u8::MAX - written) || written == u8::MAX {
+                break;
+            }
+            i = next;
+        } else {
+            // What has no place of its own sorts after the rest, and ends what is compared here.
+            let place = rank(name[i]).map(|rank| u8::try_from(rank + 1).unwrap_or(u8::MAX));
+            if place.is_some_and(|place| !put(place) || place == u8::MAX) {
+                break;
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
 /// Where a character of the Basic Multilingual Plane sorts, from the platform's weights (`set_char_weights`).
 #[derive(Clone, Copy)]
 enum Weight {
@@ -1348,8 +1385,48 @@ impl Index {
     /// The name order of every entry of this index (see `NameOrder`). It costs one full sort, so keep the result.
     pub fn name_order(&self) -> NameOrder {
         let n = self.len();
-        let mut order: Vec<u32> = (0..n as u32).collect();
-        order.par_sort_unstable_by(|&a, &b| self.name_order_cmp(a, b));
+        // Where each folder is among the folders, by their paths: files of the same name are ordered by that.
+        let mut place = vec![0u32; n];
+        for &parent in self.parent.iter().filter(|&&parent| parent != NO_PARENT) {
+            place[parent as usize] = 1;
+        }
+        let mut folders: Vec<u32> = (0..n as u32).filter(|&id| place[id as usize] == 1).collect();
+        folders.par_sort_unstable_by(|&a, &b| self.folder_cmp(a, b));
+        for (at, &id) in folders.iter().enumerate() {
+            place[id as usize] = at as u32 + 1;
+        }
+        drop(folders);
+        let folder = |id: u32| match self.parent[id as usize] {
+            NO_PARENT => 0,
+            parent => place[parent as usize],
+        };
+        // As `name_order_cmp`.
+        let cmp = |a: u32, b: u32| {
+            collate_cmp(self.name_folded(a), self.name_folded(b))
+                .then_with(|| folder(a).cmp(&folder(b)))
+                .then_with(|| self.name(a).cmp(self.name(b)))
+                .then_with(|| a.cmp(&b))
+        };
+        // By the first characters of the names, kept beside the numbers, which spares most looks at the names. Those that
+        // are not all ASCII sort by weights, among themselves first.
+        let (ascii, mut other): (Vec<u32>, Vec<u32>) =
+            (0..n as u32).into_par_iter().partition(|&id| self.name_folded(id).is_ascii());
+        let mut keyed: Vec<u128> = ascii
+            .into_par_iter()
+            .map(|id| u128::from_be_bytes(name_start(self.name_folded(id))) | u128::from(id))
+            .collect();
+        keyed.par_sort_unstable_by(|&a, &b| (a >> 32).cmp(&(b >> 32)).then_with(|| cmp(a as u32, b as u32)));
+        other.par_sort_unstable_by(|&a, &b| cmp(a, b));
+        let mut order: Vec<u32> = Vec::with_capacity(n);
+        let mut ascii = keyed.iter().map(|&key| key as u32).peekable();
+        for id in other {
+            while let Some(before) = ascii.next_if(|&a| cmp(a, id) == Ordering::Less) {
+                order.push(before);
+            }
+            order.push(id);
+        }
+        order.extend(ascii);
+        drop(keyed);
         let mut rank = vec![0u32; n];
         for (place, &id) in order.iter().enumerate() {
             rank[id as usize] = place as u32;
@@ -1408,6 +1485,7 @@ impl Index {
 
     /// The order two names have in the name order, whatever their kinds: the comparison
     /// `name_order` sorts by (the one `sort_hits_mixed` uses for names, files and folders mixed).
+    #[inline(always)]
     fn name_order_cmp(&self, a: u32, b: u32) -> Ordering {
         let (fa, fb) = (self.name_folded(a), self.name_folded(b));
         collate_cmp(fa, fb).then_with(|| self.name_tie(a, b))
@@ -1415,6 +1493,7 @@ impl Index {
 
     /// Between entries whose names sort the same, as Everything orders them: by the path of their folders, then (in
     /// one folder) by the names as written, in code point order.
+    #[inline(always)]
     fn name_tie(&self, a: u32, b: u32) -> Ordering {
         self.folder_cmp(self.parent[a as usize], self.parent[b as usize])
             .then_with(|| self.name(a).cmp(self.name(b)))
@@ -1422,29 +1501,42 @@ impl Index {
     }
 
     /// Two folders in the order of their full paths: the first folder down from the root where they part decides.
+    #[inline(always)]
     fn folder_cmp(&self, a: u32, b: u32) -> Ordering {
         if a == b {
             return Ordering::Equal;
         }
-        let chain = |mut id: u32| {
-            let mut out = Vec::new();
-            while id != NO_PARENT && out.len() < 4096 {
-                out.push(id);
-                id = self.parent[id as usize];
+        let up = |id: u32| self.parent[id as usize];
+        let depth = |mut id: u32| {
+            let mut depth = 0;
+            while id != NO_PARENT && depth < 4096 {
+                depth += 1;
+                id = up(id);
             }
-            out.reverse();
-            out
+            depth
         };
-        let (x, y) = (chain(a), chain(b));
-        for (&p, &q) in x.iter().zip(&y) {
-            if p != q {
-                let (fp, fq) = (self.name_folded(p), self.name_folded(q));
-                return collate_cmp(fp, fq)
-                    .then_with(|| self.name(p).cmp(self.name(q)))
-                    .then_with(|| p.cmp(&q));
-            }
+        // Up from the deeper one until both are as deep, then up from both until they are in the same folder.
+        let (x, y) = (depth(a), depth(b));
+        let (mut p, mut q) = (a, b);
+        for _ in y..x {
+            p = up(p);
         }
-        x.len().cmp(&y.len())
+        for _ in x..y {
+            q = up(q);
+        }
+        if p == q {
+            return x.cmp(&y);
+        }
+        for _ in 1..x.min(y) {
+            let (above, beside) = (up(p), up(q));
+            if above == beside {
+                break;
+            }
+            (p, q) = (above, beside);
+        }
+        collate_cmp(self.name_folded(p), self.name_folded(q))
+            .then_with(|| self.name(p).cmp(self.name(q)))
+            .then_with(|| p.cmp(&q))
     }
 }
 
@@ -2794,5 +2886,66 @@ mod tests {
         }
         assert_eq!(SortKey::from_name("DM"), Some(SortKey::Modified));
         assert_eq!(SortKey::from_name("nope"), None);
+    }
+
+    /// The short beginnings names are first sorted by never say anything else than the names.
+    #[test]
+    fn name_beginnings_compare_as_the_names() {
+        let mut seed = 7u64;
+        let mut next = |below: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % below
+        };
+        const PARTS: [&str; 18] = [
+            "a", "b", "z", "0", "00", "1", "9", "10", "-", "'", "_", ".", " ", "~", "\u{1}", "\u{7f}", "x1",
+            "=",
+        ];
+        let mut names: Vec<String> =
+            (0..3000).map(|_| (0..next(9)).map(|_| PARTS[next(PARTS.len())]).collect()).collect();
+        for digits in [253, 254, 255, 256, 300] {
+            names.push("7".repeat(digits));
+            names.push("0".repeat(digits));
+            names.push(format!("{}8", "0".repeat(digits)));
+        }
+        let mut told = 0;
+        for (i, a) in names.iter().enumerate() {
+            for b in names.iter().skip(i % 7).step_by(7) {
+                let (a, b) = (a.as_bytes(), b.as_bytes());
+                let short = name_start(a).cmp(&name_start(b));
+                told += usize::from(short != Ordering::Equal);
+                assert!(short == Ordering::Equal || short == collate_cmp(a, b), "{a:?} {b:?}");
+            }
+        }
+        assert!(told > 1_000_000, "{told}");
+    }
+
+    /// Names with and without other characters than ASCII's, put in order apart, come together as the comparison has them.
+    #[test]
+    fn the_name_order_is_the_one_of_the_comparison() {
+        let mut b = crate::IndexBuilder::new();
+        let root = b.push(b"/", crate::NO_PARENT, 0, 1, crate::FLAG_DIR).unwrap();
+        for folder in ["b", "a", "é", "10", "9"] {
+            let folder = b.push(folder.as_bytes(), root, 0, 1, crate::FLAG_DIR).unwrap();
+            for name in [
+                "eb",
+                "éa",
+                "ea",
+                "E-a",
+                "z",
+                "ñ",
+                "file 10",
+                "file 9",
+                "file 09",
+                "a long name 1",
+                "a long name 2",
+                "日本",
+            ] {
+                b.push(name.as_bytes(), folder, 0, 1, 0).unwrap();
+            }
+        }
+        let index = b.build();
+        let mut want: Vec<u32> = (0..index.len() as u32).collect();
+        want.sort_by(|&a, &b| index.name_order_cmp(a, b));
+        assert_eq!(index.name_order().order, want);
     }
 }

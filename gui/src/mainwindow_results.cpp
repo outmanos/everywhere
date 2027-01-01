@@ -321,14 +321,19 @@ void MainWindow::onSelectionRestored(const ev::Ranges &ranges) {
     if (ranges.size() == 1 && ranges[0].first == ranges[0].second) m_anchor = m_model->index(static_cast<int>(ranges[0].first), 0);
 }
 
+// Whether two keys (`viewKey`) are of the same search, whatever its order.
+static bool sameButOrder(const QString &a, const QString &b) {
+    const auto asked = [](const QString &key) { return key.section(QLatin1Char('\x1f'), 0, 1); };
+    return asked(a) == asked(b);
+}
+
 void MainWindow::onSearchProgress(quint64 done, quint64 total, int phase) {
     m_phase = phase;
     if (!m_model->isSearching() || m_quietSearch || ev::Client::held()) return;
     // The service tells of a search after a quarter of a second.
     if (m_model->searchingFor() < SlowSearchMs) return;
     // What another text or filter found is not what is being looked for; the same files in a new order stay.
-    const auto asked = [](const QString &key) { return key.section(QLatin1Char('\x1f'), 0, 1); };
-    if (m_model->rowCount() > 0 && asked(m_resultsPlainKey) != asked(m_runningPlainKey)) {
+    if (m_model->rowCount() > 0 && !sameButOrder(m_resultsPlainKey, m_runningPlainKey)) {
         m_view->clearSelection();
         m_anchor = QModelIndex();
         m_model->clearList();
@@ -361,7 +366,14 @@ bool MainWindow::confirmCancelQuery() {
         QPushButton *ok = box.addButton(QStringLiteral("OK"), QMessageBox::AcceptRole);
         box.addButton(QStringLiteral("Wait"), QMessageBox::RejectRole);
         box.setDefaultButton(ok);
+        // Once the search has ended there is nothing left to ask about, and the new one can run.
+        bool ended = false;
+        connect(m_model, &ResultModel::searchFinished, &box, [&] {
+            ended = true;
+            box.reject();
+        });
         box.exec();
+        if (ended) return true;
         cancel = box.clickedButton() == ok;
     }
     if (cancel) m_model->cancelSearch();
@@ -376,8 +388,9 @@ void MainWindow::runSearch() { runSearch(false); }
 
 void MainWindow::runSearch(bool keep) {
     m_debounce.stop();
-    // Changing the search while a slow one runs asks first; "Wait" keeps the change and runs it afterwards.
-    if (m_model->isSearching() && m_model->searchingFor() > 1000 && !ev::Client::held() && !confirmCancelQuery()) {
+    // Changing the search while a slow one runs asks first; "Wait" keeps the change and runs it afterwards. The same search
+    // in another order just takes its place: a click on a heading is not to be answered with a question.
+    if (!sameButOrder(m_runningPlainKey, viewKey()) && m_model->isSearching() && m_model->searchingFor() > 1000 && !ev::Client::held() && !confirmCancelQuery()) {
         m_rerunAfter = true;
         return;
     }

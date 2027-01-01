@@ -150,11 +150,13 @@ ResultModel::~ResultModel() {
 }
 
 void ResultModel::search(const QString &query, quint8 flags, quint8 sort, bool inPlace) {
-    // One for another text would be waited for to its end, which can take the time a search may read files.
+    // One for another text or in another order would be waited for to its end, which can take the time a search may read files.
     // The worker tells the service, so that the window waits for nothing here.
-    if ((m_searching || m_updating) && query != m_asked.query && !isRemote()) {
+    const bool text = query != m_asked.query, order = sort != m_asked.sort || ((flags ^ m_asked.flags) & ev::Descending);
+    if ((m_searching || m_updating) && (text || order) && !isRemote()) {
         m_unwanted = m_requested.load();
-        m_worker->hurry();
+        // Putting names in order is not stopped halfway: its answer is given the time it takes.
+        if (text) m_worker->hurry();
     }
     const quint64 generation = ++m_requested;
     m_inPlaceGeneration = inPlace ? generation : 0;

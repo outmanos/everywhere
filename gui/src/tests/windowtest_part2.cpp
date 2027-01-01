@@ -1227,10 +1227,19 @@ void section30(WindowTestContext &ctx) {
                 ++asked;
                 return false;
             });
-            window.setQuery(QStringLiteral("ext:rs"));
             QEventLoop pause;
             QTimer::singleShot(1200, &pause, &QEventLoop::quit);
             pause.exec();
+            // A click on a heading, and another one, is the same search in another order.
+            if (!finished) {
+                window.headerClicked(ResultModel::Size, false);
+                window.headerClicked(ResultModel::Size, false);
+                check(asked == 0 && model->isSearching(), "the same search in another order takes its place without a question");
+                QEventLoop ordered;
+                QTimer::singleShot(600, &ordered, &QEventLoop::quit);
+                ordered.exec();
+            }
+            window.setQuery(QStringLiteral("ext:rs"));
             window.runSearch();
             if (finished) {
                 // It ended before the second was up: the prompt and the cancel were not reached.
@@ -1265,7 +1274,28 @@ void section30(WindowTestContext &ctx) {
             }
         }
         window.setQuery(QString());
-        settle([&] { window.runSearch(); });
+        settle([&] { window.sortBy(ResultModel::Name); });
+        // The question goes away by itself when the search it is about ends.
+        {
+            window.setCancelAsker({});
+            QElapsedTimer open;
+            open.start();
+            QTimer::singleShot(300, model, [&] { emit model->searchFinished(true, QString(), 1); });
+            QTimer::singleShot(5000, &window, [] {
+                if (QWidget *box = QApplication::activeModalWidget()) box->close();
+            });
+            check(window.confirmCancelQuery() && open.elapsed() < 4000, "the question to cancel a search goes away when that has ended");
+            window.setCancelAsker([](bool) { return true; });
+        }
+        // The other way around is the same files: they stay on screen until the new order is there.
+        const int rows = model->rowCount();
+        window.headerClicked(ResultModel::Name, false);
+        QElapsedTimer slowly;
+        slowly.start();
+        while (model->searchingFor() < 400 && slowly.elapsed() < 500 && model->isSearching()) QThread::msleep(10);
+        if (model->isSearching()) emit model->searchProgress(0, 0, 1);
+        check(rows > 0 && model->rowCount() == rows, "and the files stay on screen while their order is turned around");
+        settle([&] { window.sortBy(ResultModel::Name); });
     }
 }
 

@@ -1831,7 +1831,7 @@ void MainWindow::saveTabState() {
 QString MainWindow::viewKey() const {
     return QStringLiteral("%1\x1f%2\x1f%3\x1f%4")
         .arg(searchQuery())
-        .arg((searchFlags() & ~ev::KeepSelection) | (matchOptionBits() << 8) | (searchRuleBits() << 16))
+        .arg((searchFlags() & ~(ev::KeepSelection | ev::Descending)) | (matchOptionBits() << 8) | (searchRuleBits() << 16))
         .arg(sortKey())
         .arg(static_cast<int>(m_sortOrder));
 }

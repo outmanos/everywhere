@@ -39,6 +39,8 @@ struct Entry {
 pub struct MetadataOrders {
     entries: Vec<Entry>,
     clock: u64,
+    /// The version of the index the orders follow, for a caller whose searches may still look at an older one.
+    pub version: u64,
     pub builds: u64,
     pub patches: u64,
     pub hits: u64,

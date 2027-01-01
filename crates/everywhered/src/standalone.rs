@@ -875,10 +875,41 @@ impl FolderIndex {
         Ok(index)
     }
 
-    /// What identifies an index for the orderings, which follow its live changes (`apply_to`). A copy is another one: a
-    /// search may still put the orderings of the old one in order.
+    /// What identifies an index for the orderings, which follow its live changes (`apply_to`): entries keep their numbers
+    /// until the next scan, also in a copy. A search that still looks at an older version leaves them alone (`order_by`).
     fn epoch(snapshot: &Snapshot) -> u64 {
-        snapshot.copies ^ (snapshot.scan << 40)
+        snapshot.scan
+    }
+
+    /// Puts a broad list in order by one of the kept orderings; false when sorting it is as good.
+    fn order_by(
+        &self,
+        snapshot: &Snapshot,
+        index: &Index,
+        key: SortKey,
+        descending: bool,
+        mix: bool,
+        hits: &mut Vec<u32>,
+    ) -> bool {
+        let (epoch, totals, names) =
+            (Self::epoch(snapshot), Some(&snapshot.totals[..]), snapshot.names(index));
+        let mut orders = self.orders.lock().unwrap_or_else(|e| e.into_inner());
+        if snapshot.version < orders.version {
+            // Changes were made to a copy meanwhile, and the orderings are the copy's: one for this list alone.
+            drop(orders);
+            return everywhere_core::sortindex::MetadataOrders::default().order(
+                index,
+                key,
+                descending,
+                epoch,
+                hits,
+                totals,
+                mix,
+                Some(&names),
+            );
+        }
+        orders.version = snapshot.version;
+        orders.order(index, key, descending, epoch, hits, totals, mix, Some(&names))
     }
 
     /// Builds the fast sorts' orderings for the current snapshot when they are not ready; true when any was built.
@@ -887,14 +918,16 @@ impl FolderIndex {
         if keys.is_empty() {
             return false;
         }
-        let snapshot = Arc::clone(&self.current.read().unwrap_or_else(|e| e.into_inner()));
-        let Some(index) = snapshot.index.as_ref() else { return false };
-        let epoch = Self::epoch(&snapshot);
-        let mut orders = self.orders.lock().unwrap_or_else(|e| e.into_inner());
         let mut built = false;
+        // One at a time: a sort somebody waits for goes in between, and a change of the index too.
         for key in keys {
-            if !orders.ready(key, epoch) {
-                let (orders, names) = (&mut *orders, &*snapshot.names(index));
+            let snapshot = Arc::clone(&self.current.read().unwrap_or_else(|e| e.into_inner()));
+            let Some(index) = snapshot.index.as_ref() else { return built };
+            let (epoch, names) = (Self::epoch(&snapshot), &*snapshot.names(index));
+            let mut orders = self.orders.lock().unwrap_or_else(|e| e.into_inner());
+            if snapshot.version >= orders.version && !orders.ready(key, epoch) {
+                orders.version = snapshot.version;
+                let orders = &mut *orders;
                 built |= in_background(|| orders.prepare(index, key, epoch, Some(names)));
             }
         }
@@ -2058,9 +2091,9 @@ impl FolderIndex {
 
     /// Changes the current snapshot. In place, once no search looks at it: that takes milliseconds, and there is one index
     /// in memory. A search that takes longer (one that reads files) keeps the index it began with, and a copy is changed
-    /// and takes its place. The caller holds `live_lock`, so nobody else changes it meanwhile.
+    /// and takes its place, which takes a second and as much memory again with millions of files. The caller holds `live_lock`, so nobody else changes it meanwhile.
     fn change_current(&self, change: impl FnOnce(&mut Snapshot)) {
-        const PATIENCE: Duration = Duration::from_millis(300);
+        const PATIENCE: Duration = Duration::from_secs(1);
         let began = Instant::now();
         while began.elapsed() < PATIENCE {
             {
@@ -2114,7 +2147,11 @@ impl FolderIndex {
         snapshot.version = snapshot.version.wrapping_add(1);
         // New entries have no place in the name order yet: they get it when somebody sorts by name.
         let epoch = Self::epoch(snapshot);
-        self.orders.lock().unwrap_or_else(|e| e.into_inner()).update(&next, epoch, &modified);
+        {
+            let mut orders = self.orders.lock().unwrap_or_else(|e| e.into_inner());
+            orders.update(&next, epoch, &modified);
+            orders.version = snapshot.version;
+        }
         // The folders whose size changed with what is in them are told of as well.
         if folders.is_empty() {
             let touched: Vec<u32> = modified.iter().chain(&removed).copied().collect();
@@ -3183,6 +3220,7 @@ impl Session {
                         // Ordered again only further than before: ordering a shorter prefix after a longer one
                         // reshuffled the rows past it, which the window had already shown (and may have selected).
                         if !*sorted && need > self.ordered {
+                            self.stop.enter(PHASE_SORTING, 0);
                             let complete = if sort == SORT_NONE {
                                 if descending {
                                     hits.reverse();
@@ -3302,16 +3340,9 @@ impl Session {
                                     } else if column == SortKey::Path {
                                         snapshot.names(index).sort_by_path(index, hits, descending, self.mix);
                                         true
-                                    } else if state.orders.lock().unwrap_or_else(|e| e.into_inner()).order(
-                                        index,
-                                        column,
-                                        descending,
-                                        FolderIndex::epoch(&snapshot),
-                                        hits,
-                                        Some(&snapshot.totals),
-                                        self.mix,
-                                        Some(&snapshot.names(index)),
-                                    ) {
+                                    } else if state
+                                        .order_by(&snapshot, index, column, descending, self.mix, hits)
+                                    {
                                         // The ordering kept for broad searches: the chosen fast sorts are ready before
                                         // anybody asks (`prepare_fast_sorts`), the others from the first time on.
                                         true
@@ -6007,6 +6038,48 @@ f: network
             "the sort used the ordering kept ready"
         );
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// A change that came while a search looked at the index goes into a copy, and the orderings go on with that one; the
+    /// search with the older index has its own list in order all the same, and leaves them alone.
+    #[test]
+    fn the_orderings_outlive_a_copy_of_the_index() {
+        let mut b = everywhere_core::IndexBuilder::new();
+        let root = b.push(b"/made", everywhere_core::NO_PARENT, 0, 1, everywhere_core::FLAG_DIR).unwrap();
+        for i in 0..1000u64 {
+            b.push(format!("f{i}").as_bytes(), root, i * 7919 % 1000, 1, 0).unwrap();
+        }
+        let state = folder_index(Some(PathBuf::from("/made")), None);
+        *state.current.write().unwrap() =
+            Arc::new(Snapshot { version: 1, scan: 1, ..Snapshot::of(b.build()) });
+        let in_order = |snapshot: &Snapshot| {
+            let index = snapshot.index.as_ref().unwrap();
+            let mut hits = index.search("", everywhere_core::SearchOptions::default());
+            let mut want = hits.clone();
+            index.sort_hits_mixed(&mut want, SortKey::Size, true, &|_| None, Some(&snapshot.totals), false);
+            assert!(state.order_by(snapshot, index, SortKey::Size, true, false, &mut hits));
+            assert_eq!(hits, want);
+        };
+        let current = || Arc::clone(&state.current.read().unwrap());
+        in_order(&current());
+        let before = current();
+        *state.rest_until.lock().unwrap() = None;
+        state.apply_live(vec![
+            Change::Upsert {
+                path: b"/made/f5".to_vec(),
+                size: 5000,
+                mtime: 1,
+                flags: 0,
+                perm: everywhere_core::Perm::OPEN,
+                stamps: everywhere_core::Stamps::default(),
+            },
+            Change::Remove { path: b"/made/f6".to_vec() },
+        ]);
+        assert_eq!((current().copies, current().version), (1, before.version + 1));
+        in_order(&before);
+        in_order(&current());
+        in_order(&before);
+        assert_eq!(state.orders.lock().unwrap().builds, 1, "nothing was sorted again");
     }
 
     #[test]
