@@ -43,8 +43,6 @@ const DBGUID_DEFAULT: Guid =
 
 const CLSCTX_INPROC_SERVER: u32 = 1;
 const CLSCTX_LOCAL_SERVER: u32 = 4;
-const COINIT_MULTITHREADED: u32 = 0;
-const RPC_E_CHANGED_MODE: i32 = 0x8001_0106_u32 as i32;
 const DB_S_ENDOFROWSET: i32 = 0x0004_0ec6;
 const DBACCESSOR_ROWDATA: u32 = 2;
 const DBPART_VALUE: u32 = 1;
@@ -56,8 +54,6 @@ const DBSTATUS_S_OK: u32 = 0;
 
 #[link(name = "ole32", kind = "raw-dylib")]
 unsafe extern "system" {
-    fn CoInitializeEx(reserved: *mut c_void, flags: u32) -> i32;
-    fn CoUninitialize();
     fn CoCreateInstance(
         clsid: *const Guid,
         outer: *mut c_void,
@@ -127,17 +123,6 @@ unsafe fn take(text: *mut u16) -> Option<String> {
     }
 }
 
-struct Apartment(bool);
-
-impl Drop for Apartment {
-    fn drop(&mut self) {
-        if self.0 {
-            // SAFETY: matches this call's successful CoInitializeEx.
-            unsafe { CoUninitialize() };
-        }
-    }
-}
-
 #[repr(C)]
 struct DbBinding {
     ordinal: usize,
@@ -167,9 +152,7 @@ struct PathRow {
 /// The paths of what the Windows Search index has for `query` (Advanced Query Syntax), as the calling user may see
 /// them. An error when Windows Search cannot answer (its service is off, or the query is not understood).
 pub fn system_index_paths(query: &str) -> io::Result<Vec<String>> {
-    // SAFETY: no reserved pointer; undone by Apartment when it succeeded.
-    let hr = unsafe { CoInitializeEx(null_mut(), COINIT_MULTITHREADED) };
-    let _apartment = Apartment(hr >= 0 && hr != RPC_E_CHANGED_MODE);
+    crate::windows_shell::use_com();
     let mut out = null_mut();
     // SAFETY: the search manager's class and interface, and a slot for it.
     let hr = unsafe {

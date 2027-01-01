@@ -106,7 +106,7 @@ fn wide(text: &std::ffi::OsStr) -> Vec<u16> {
 /// COM (multithreaded) for every thread that has not chosen another kind, from the first use to the end of the process.
 /// No thread enters and leaves it by itself: what runs when a thread ends does so inside Windows' loader, where leaving
 /// COM may unload its libraries and crash.
-fn use_com() {
+pub(crate) fn use_com() {
     static COM: std::sync::Once = std::sync::Once::new();
     COM.call_once(|| {
         let mut cookie = std::ptr::null_mut();
