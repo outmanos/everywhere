@@ -1159,7 +1159,7 @@ QVariant ResultModel::data(const QModelIndex &index, int role) const {
         if (m_thumbSize > 0 && !r->isDir() && r->remoteUrl.isEmpty() && readsRowFiles(true) &&
             !m_noThumbnail.color(ev::decodePath(r->path), false).isValid()) {
             // By the date changed: a program can put another picture in its place and set the date modified back.
-            const QPixmap picture = m_thumbs->lookup(ev::decodePath(r->path), r->changed ? r->changed : r->mtime, m_thumbSize);
+            const QPixmap picture = m_thumbs->lookup(ev::decodePath(r->path), r->changed ? r->changed : r->mtime, m_thumbSize, qApp->devicePixelRatio());
             if (!picture.isNull()) return picture;
         }
         return QVariant(iconFor(*r));

@@ -1123,6 +1123,14 @@ void section57(WindowTestContext &ctx) {
         const QPixmap got = thumbs.lookup(picture, 1, 64);
         check(!got.isNull() && got.width() == 64 && got.height() == 21, "the thumbnail keeps the picture's shape within the size asked");
         check(thumbs.lookup(picture, 2, 64).isNull(), "a changed file gets a new thumbnail");
+        // Another size is there at once, without the file, also larger and on a finer screen; one smaller than asked stays so.
+        {
+            QFile::rename(picture, picture + QStringLiteral(".away"));
+            const QPixmap large = thumbs.lookup(picture, 1, 256), small = thumbs.lookup(picture, 1, 32), fine = thumbs.lookup(picture, 1, 64, 1.5);
+            QFile::rename(picture + QStringLiteral(".away"), picture);
+            check(large.size() == QSize(256, 85) && small.size() == QSize(32, 10), "every other size of a thumbnail is there at once");
+            check(fine.size() == QSize(96, 31) && fine.devicePixelRatio() == 1.5, "a thumbnail is as sharp as the screen");
+        }
         // The finished picture is kept on disk, and a new program run gets it from there.
         {
             const QStringList kept = QDir(Thumbnails::cacheFolder()).entryList({QStringLiteral("*.png")}, QDir::Files);
@@ -1144,7 +1152,7 @@ void section57(WindowTestContext &ctx) {
         {
             const QString path = area.path() + QStringLiteral("/stuck.png");
             const QString pipe = Thumbnails::cacheFolder() + QLatin1Char('/') +
-                                 QString::fromLatin1(QCryptographicHash::hash(QStringLiteral("64|1|%1").arg(path).toUtf8(), QCryptographicHash::Sha1).toHex()) + QStringLiteral(".png");
+                                 QString::fromLatin1(QCryptographicHash::hash(QStringLiteral("256|1|%1").arg(path).toUtf8(), QCryptographicHash::Sha1).toHex()) + QStringLiteral(".png");
             ::mkfifo(QFile::encodeName(pipe).constData(), 0600);
             QElapsedTimer clock;
             clock.start();

@@ -184,26 +184,48 @@ bool Thumbnails::canRead(const QString &name) {
     return dot > 0 && known.contains(name.mid(dot + 1).toLower());
 }
 
-QPixmap Thumbnails::lookup(const QString &path, qint64 stamp, int px) {
-    const bool picture = canRead(path);
+QPixmap Thumbnails::lookup(const QString &path, qint64 stamp, int px, qreal ratio) {
     if (px <= 0) return {};
+    const QString k = key(path, stamp);
+    const int want = qRound(px * ratio);
+    Shown *shown = m_shown.object(k);
+    if (shown && shown->px == want && !shown->rough) return shown->pixmap;
+    const auto show = [&](QImage image, bool whole, bool rough) {
+        if (const int side = qMax(image.width(), image.height()); side > want || (rough && !whole)) {
+            image = image.scaled(want, want, Qt::KeepAspectRatio, rough ? Qt::FastTransformation : Qt::SmoothTransformation);
+            whole = false;
+        }
+        QPixmap pixmap = QPixmap::fromImage(image);
+        // A small picture stays as small as it is.
+        pixmap.setDevicePixelRatio(qBound<qreal>(1, qreal(qMax(image.width(), image.height())) / px, qMax<qreal>(1, ratio)));
+        m_shown.insert(k, new Shown{pixmap, want, whole, rough}, 1 + static_cast<int>(image.sizeInBytes() >> 10));
+        return pixmap;
+    };
+    if (const Source *source = m_sources.object(k); source && source->px >= want)
+        return show(source->image, qMax(source->image.width(), source->image.height()) < source->px, false);
+    if (shown && !shown->rough && (shown->whole || shown->px >= want)) return show(shown->pixmap.toImage(), shown->whole, false);
+    ask(k, path, qMax(want, qRound(Largest * ratio)));
+    // Larger than it was: stretched until the file has been read again.
+    if (shown) return shown->px == want ? shown->pixmap : show(shown->pixmap.toImage(), shown->whole, true);
+    return {};
+}
+
+void Thumbnails::ask(const QString &k, const QString &path, int px) {
+    const bool picture = canRead(path);
 #ifndef Q_OS_WIN
-    if (!picture && desktopFolder().isEmpty()) return {};
+    if (!picture && desktopFolder().isEmpty()) return;
 #endif
-    const QString k = key(path, stamp, px);
-    if (const QPixmap *hit = m_cache.object(k)) return *hit;
-    if (m_pending.contains(k)) return {};
-    if (const auto failed = m_failed.constFind(k); failed != m_failed.constEnd() && (picture || m_clock.elapsed() - *failed < LookAgain)) return {};
+    if (m_pending.contains(k)) return;
+    if (const auto failed = m_failed.constFind(k); failed != m_failed.constEnd() && (picture || m_clock.elapsed() - *failed < LookAgain)) return;
     // The newest request goes first: what is on screen now matters more than what was scrolled past.
     const auto image = std::make_shared<QImage>();
-    const bool begun = m_reads.start(path, [image, k, path, px] { *image = read(k, path, px); },
-                                     [owner = QPointer<Thumbnails>(this), image, k](bool done) {
-                                         if (owner && done) owner->arrived(k, *image);
+    const bool begun = m_reads.start(path, [image, k, path, px] { *image = read(QString::number(px) + QLatin1Char('|') + k, path, px); },
+                                     [owner = QPointer<Thumbnails>(this), image, k, px](bool done) {
+                                         if (owner && done) owner->arrived(k, *image, px);
                                          else if (owner) owner->m_pending.remove(k);
                                      }, ++m_priority);
     // Its drive does not answer now.
     if (begun) m_pending.insert(k);
-    return {};
 }
 
 // In a thread of its own.
@@ -239,7 +261,7 @@ QImage Thumbnails::read(const QString &key, const QString &path, int px) {
     return image;
 }
 
-void Thumbnails::arrived(const QString &key, const QImage &image) {
+void Thumbnails::arrived(const QString &key, const QImage &image, int px) {
     m_pending.remove(key);
     if (image.isNull()) {
         // Many more than a window shows; those that come on screen again are tried again.
@@ -248,6 +270,6 @@ void Thumbnails::arrived(const QString &key, const QImage &image) {
         return;
     }
     m_failed.remove(key);
-    m_cache.insert(key, new QPixmap(QPixmap::fromImage(image)));
+    m_sources.insert(key, new Source{image, px}, 1 + static_cast<int>(image.sizeInBytes() >> 10));
     if (!m_notify.isActive()) m_notify.start();
 }
