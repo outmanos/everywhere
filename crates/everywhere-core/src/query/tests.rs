@@ -1586,6 +1586,35 @@ fn slashes_and_backslashes_are_alike_and_repeats_count_once() {
     assert_eq!(run(&idx, "regex:\\d{4}"), ["/home/Docs/Report 2024.PDF"]);
 }
 
+/// A path is found by its last name, and that finds what a look at every path does.
+#[test]
+fn a_path_found_by_its_name_is_what_every_path_says() {
+    let idx = tree();
+    let paths: Vec<String> = (0..idx.len() as u32).map(|id| idx.path_lossy(id)).collect();
+    for case in [false, true] {
+        for path in &paths {
+            // Every piece of it that has a folder in it, from any place on.
+            for from in path.char_indices().map(|(at, _)| at) {
+                for to in (from + 1..=path.len()).filter(|&to| path.is_char_boundary(to)) {
+                    let piece = &path[from..to];
+                    if !piece.contains('/') || piece == "/" {
+                        continue;
+                    }
+                    let text_of = |s: &str| if case { s.as_bytes().to_vec() } else { fold(s.as_bytes()) };
+                    let wanted = text_of(piece);
+                    let has = |p: &str| text_of(p).windows(wanted.len()).any(|part| part == wanted);
+                    let mut expected: Vec<&String> = paths.iter().filter(|p| has(p)).collect();
+                    expected.sort();
+                    let text = format!("{}path:\"{piece}\"", if case { "diacritics:case:" } else { "" });
+                    let mut found = run(&idx, &text);
+                    found.sort();
+                    assert_eq!(found.iter().collect::<Vec<_>>(), expected, "{text}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn paths_and_folders() {
     let idx = tree();

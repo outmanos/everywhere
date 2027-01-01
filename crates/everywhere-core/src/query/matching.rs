@@ -805,6 +805,7 @@ impl Context<'_> {
                     false
                 },
             ),
+            Target::Path if let Some(found) = self.path_by_name(matcher, folded, within) => found,
             Target::Path | Target::Location => {
                 let table = self.paths(folded);
                 self.par_bits(Vec::new, |buf, id| {
@@ -863,6 +864,50 @@ impl Context<'_> {
                     }
                 }),
         }
+    }
+
+    /// A path with a folder in it (`E:/Music/one.mp3`), found by its last name: only the entries that have it are looked at,
+    /// and what is in the folders among them comes along. The table of every folder's path, which a change to the index
+    /// lets go, is not needed. None when the last name is too short to find few.
+    fn path_by_name(&self, matcher: &Matcher, folded: bool, within: Option<&Bits>) -> Option<Bits> {
+        let idx = self.idx;
+        let Matcher::Contains(needle) = matcher else { return None };
+        let inside = needle.ends_with(b"/");
+        let text = needle.strip_suffix(b"/").unwrap_or(needle);
+        let name = &text[text.iter().rposition(|&c| c == b'/')? + 1..];
+        if name.len() < 3 || name.contains(&0) {
+            return None;
+        }
+        let finder = Finder::new(needle);
+        // Whether its own path has the text, or only what is in it.
+        let hits: Vec<(u32, bool)> = idx
+            .scan(name, !folded, |_| true)
+            .into_par_iter()
+            .filter_map(|id| {
+                let mut path = super::follow::path_text(idx, Some(id), folded);
+                if finder.find(&path).is_some() {
+                    return Some((id, true));
+                }
+                if !inside || !idx.is_dir(id) {
+                    return None;
+                }
+                path.push(b'/');
+                finder.find(&path).map(|_| (id, false))
+            })
+            .collect();
+        let mut found =
+            Bits::from_ids(self.n, &hits.iter().filter(|hit| hit.1).map(|hit| hit.0).collect::<Vec<_>>());
+        if hits.iter().any(|&(id, _)| idx.is_dir(id)) {
+            let above = Bits::from_ids(self.n, &hits.iter().map(|hit| hit.0).collect::<Vec<_>>());
+            found.or(&self.par_bits(
+                || (),
+                |_, id| std::iter::successors(idx.parent(id), |&p| idx.parent(p)).any(|p| above.has(p)),
+            ));
+        }
+        if let Some(within) = within {
+            found.and(within);
+        }
+        Some(found)
     }
 
     /// The content type or encoding of entry `id`, read from the first bytes of the file.
