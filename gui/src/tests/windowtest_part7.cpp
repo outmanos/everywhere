@@ -1583,14 +1583,21 @@ void section84(WindowTestContext &ctx) {
     // In a list of its own: a window makes the search anew now and then, and asks for every hash again then.
     {
         ResultModel list(ctx.socket);
-        bool ended = false;
-        QObject::connect(&list, &ResultModel::updateFinished, &list, [&] { ended = true; });
-        list.search(QStringLiteral("file: ext:toml"), 0, ev::SortName);
+        bool ended = false, followed = false;
+        QObject::connect(&list, &ResultModel::updateFinished, &list, [&](bool ok) { ended = true; followed = ok; });
         const auto there = [&] { return list.rowCount() > 0 && list.index(0, ResultModel::Sha1).data().toString().size() == 40; };
-        const bool before = wait(there);
-        for (quint64 generation = 0; generation < 100; ++generation)
-            QMetaObject::invokeMethod(&list, "onHashes", Qt::DirectConnection, Q_ARG(quint64, generation), Q_ARG(int, 0), Q_ARG(int, 1), Q_ARG(bool, false), Q_ARG(QVector<QByteArray>, {}), Q_ARG(bool, false));
-        const bool refused = !there(), updated = list.update() && wait([&] { return ended; });
+        bool before = false, refused = false, updated = false;
+        // An update the list cannot follow (too much changed on the drive) ends in a new search, which a window makes.
+        for (int tries = 0; tries < 5 && !followed; ++tries) {
+            if (tries) std::printf("  the list could not be brought up to date, once more\n");
+            ended = false;
+            list.search(QStringLiteral("file: ext:toml"), 0, ev::SortName);
+            before = wait([&] { return !list.isSearching() && there(); });
+            for (quint64 generation = 0; generation < 100; ++generation)
+                QMetaObject::invokeMethod(&list, "onHashes", Qt::DirectConnection, Q_ARG(quint64, generation), Q_ARG(int, 0), Q_ARG(int, 1), Q_ARG(bool, false), Q_ARG(QVector<QByteArray>, {}), Q_ARG(bool, false));
+            refused = !there();
+            updated = list.update() && wait([&] { return ended; }) && followed;
+        }
         const bool after = wait(there);
         if (!before || !refused || !updated || !after) std::printf("  before %d, refused %d, updated %d, after %d, the first row is %s with \"%s\"\n", before, refused, updated, after, qPrintable(list.index(0, 0).data().toString() + QLatin1Char(' ') + list.index(0, ResultModel::Path).data().toString()), qPrintable(list.index(0, ResultModel::Sha1).data().toString()));
         ctx.check(before && refused && updated && after, "also when the list was brought up to date meanwhile");
