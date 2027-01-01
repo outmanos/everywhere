@@ -168,7 +168,7 @@ jobs:
           test -f /usr/lib/systemd/system/everywhere.service
           test -f /etc/everywhere/everywhered.conf
           es -version
-          pacman -Qkk everywhere
+          pacman -Q everywhere
 
   deb-rpm:
     name: Debian and RPM packages
