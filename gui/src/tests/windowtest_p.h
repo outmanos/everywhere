@@ -126,3 +126,4 @@ void section90(WindowTestContext &ctx);
 void section91(WindowTestContext &ctx);
 void section92(WindowTestContext &ctx);
 void section93(WindowTestContext &ctx);
+void section94(WindowTestContext &ctx);

@@ -7,6 +7,7 @@
 #include <QWidget>
 #include <functional>
 
+class QMimeData;
 class QLineEdit;
 class QTableView;
 class ResultModel;
@@ -24,9 +25,13 @@ public:
     explicit PaneTabBar(QWidget *parent = nullptr);
     void setPaneId(int id) { m_paneId = id; }
     int paneId() const { return m_paneId; }
+    // The end of a drag that no pane and no tab row took: let go outside this window, the tab leaves it.
+    void dragEnded(int tab, const QPoint &global, bool takenBack);
 signals:
     // Activate an inactive pane only after the tab's input sequence has finished.
     void tabReleased(int index);
+    // Let go at `global`; `grip` is where in the tab it was held.
+    void tabDraggedOut(int index, const QPoint &global, const QPoint &grip);
 protected:
     QSize tabSizeHint(int index) const override;
     QSize minimumTabSizeHint(int index) const override;
@@ -40,6 +45,9 @@ private:
     QPoint m_pressOffset;
     int m_pressTab = -1;
 };
+
+// The window of this program a dragged tab comes from, with its pane and its place there.
+QWidget *draggedTabWindow(const QMimeData *mime, int *pane, int *tab);
 
 // What fills a pane's area. It takes dropped tabs and shows where they would go.
 class PaneSlot : public QWidget {

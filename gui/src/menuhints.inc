@@ -195,6 +195,7 @@
     {QStringLiteral("Search Modifier"), QStringLiteral("Insert a matching rule for one word of the search.")},
     {QStringLiteral("Search Function"), QStringLiteral("Insert a function such as size: or dm:.")},
     {QStringLiteral("Duplicate Tab"), QStringLiteral("Open the same search in another tab.")},
+    {QStringLiteral("Move Tab to New Window"), QStringLiteral("Take the tab out of this window into one of its own.")},
     {QStringLiteral("Reopen Closed Tab"), QStringLiteral("Reopen the tab that was closed last.")},
     {QStringLiteral("Close Other Tabs"), QStringLiteral("Close every tab of this bar but this one.")},
     {QStringLiteral("Close Tabs to the Right"), QStringLiteral("Close the tabs to the right of this one.")},

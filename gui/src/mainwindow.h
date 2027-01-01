@@ -195,7 +195,11 @@ public:
     // One of the window hotkeys was pressed (1 Show window, 2 New window, 3 Toggle window), wherever the focus was.
     void hotkeyPressed(int which);
     // Another window in this process (it has no tray icon, and closing it closes it). Shown; returned for the caller to give a search.
-    MainWindow *createWindow();
+    MainWindow *createWindow(bool shown = true);
+    // A tab becomes a window of its own, or a tab of another window before the one at `at` (-1: the last). It is not a closed
+    // tab. The only tab of a window stays.
+    MainWindow *moveTabToNewWindow(int pane, int tab, const QPoint *mouse = nullptr, const QPoint &grip = {});
+    bool moveTabToWindow(int pane, int tab, MainWindow *target, int at = -1);
     void showShortcutHelp();
     void showProperties();
     void showPropertiesOf(const QList<ev::Row> &rows);
@@ -782,6 +786,9 @@ private:
     int m_nextPaneId = 1;
     void setupPanes(QWidget *workspace);
     PaneInfo *paneById(int id) const;
+    bool takeTab(int pane, int tab, TabState *taken);
+    void receiveTab(const TabState &tab, int at, bool alone);
+    bool m_tabArrived = false;  // a new window made for a tab: the settings of Options > Home are not for it
     PaneInfo *paneToward(int dx, int dy) const;
     PaneInfo *newPane(const QVector<TabState> &states, int current);
     void syncHostPane();

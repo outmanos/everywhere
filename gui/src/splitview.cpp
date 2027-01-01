@@ -5,12 +5,15 @@
 #include "resultsaccessible.h"
 #include "spoken.h"
 #include <QApplication>
+#include <QCursor>
 #include <QDrag>
 #include <QDragEnterEvent>
 #include <QDragLeaveEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
+#include <QElapsedTimer>
 #include <QHeaderView>
+#include <QKeyEvent>
 #include <QLineEdit>
 #include <QMimeData>
 #include <QMouseEvent>
@@ -23,7 +26,11 @@
 #include <QTableView>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <QWindow>
 #include <algorithm>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 const char *const kTabMime = "application/x-everywhere-tab";
 
@@ -133,24 +140,73 @@ void PaneTabBar::mouseReleaseEvent(QMouseEvent *event) {
     if (tab >= 0 && tab < count()) QTimer::singleShot(0, this, [this, tab] { emit tabReleased(tab); });
 }
 
+namespace {
+// How a drag of a tab ends: a drag nobody took does not say whether it was let go or taken back with Esc.
+class DragWatch final : public QObject {
+public:
+    explicit DragWatch(QWidget *window) : m_window(window) {
+        // After the drag's own filter, so that this one sees the keys first.
+        QTimer::singleShot(0, this, [this] { qApp->installEventFilter(this); });
+    }
+    bool takenBack() const {
+#ifdef Q_OS_WIN
+        // Esc ends the drag with the button still held.
+        return (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000) || (GetAsyncKeyState(VK_ESCAPE) & 0x8000);
+#else
+        return m_escape;
+#endif
+    }
+    // Under Wayland nobody tells where the mouse is outside the window: what counts is whether the drag had left it.
+    bool overWindow() const { return m_over || (m_left.isValid() && m_left.elapsed() < 100); }
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        if (event->type() == QEvent::KeyPress && static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) m_escape = true;
+        if (m_window && watched == static_cast<QObject *>(m_window->windowHandle())) {
+            if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove) m_over = true;
+            else if (event->type() == QEvent::DragLeave) { m_over = false; m_left.start(); }
+        }
+        return false;
+    }
+private:
+    QPointer<QWidget> m_window;
+    QElapsedTimer m_left;
+    bool m_escape = false, m_over = true;
+};
+}
+
 void PaneTabBar::startPaneDrag(int tab) {
     auto *mime = new QMimeData;
-    mime->setData(QString::fromLatin1(kTabMime), QByteArray::number(m_paneId) + ',' + QByteArray::number(tab) + ',' + QByteArray::number(count()));
+    mime->setData(QString::fromLatin1(kTabMime), QByteArray::number(m_paneId) + ',' + QByteArray::number(tab) + ',' + QByteArray::number(count()) + ',' +
+                                                     QByteArray::number(QCoreApplication::applicationPid()) + ',' + QByteArray::number(quint64(quintptr(window()))));
     QPointer<QDrag> drag = new QDrag(this);
     drag->setMimeData(mime);
     drag->setPixmap(grab(tabRect(tab)));
     drag->setHotSpot(QPoint(qBound(0, m_pressOffset.x(), qMax(0, tabRect(tab).width() - 1)),
                             qBound(0, m_pressOffset.y(), qMax(0, tabRect(tab).height() - 1))));
-    drag->exec(Qt::MoveAction);
+    const QPointer<PaneTabBar> self(this);
+    DragWatch watch(window());
+    const Qt::DropAction taken = drag->exec(Qt::MoveAction);
+    const bool back = watch.takenBack();
     if (drag) drag->deleteLater();
+    if (!self || taken != Qt::IgnoreAction) return;
+    if (QGuiApplication::platformName().startsWith(QLatin1String("wayland"))) {
+        if (!back && !watch.overWindow()) emit tabDraggedOut(tab, QCursor::pos(), m_pressOffset);
+        return;
+    }
+    dragEnded(tab, QCursor::pos(), back);
+}
+
+void PaneTabBar::dragEnded(int tab, const QPoint &global, bool takenBack) {
+    if (takenBack || tab < 0 || tab >= count() || QApplication::topLevelAt(global) == window()) return;
+    emit tabDraggedOut(tab, global, m_pressOffset);
 }
 
 namespace {
-// The tab that is being dragged, if the drag carries one.
-bool tabFrom(const QMimeData *mime, int *pane, int *tab, int *tabs) {
+// The tab that is being dragged, if the drag carries one of this window.
+bool tabFrom(const QWidget *at, const QMimeData *mime, int *pane, int *tab, int *tabs) {
     if (!mime || !mime->hasFormat(QString::fromLatin1(kTabMime))) return false;
     const QList<QByteArray> parts = mime->data(QString::fromLatin1(kTabMime)).split(',');
-    if (parts.size() != 3) return false;
+    if (parts.size() != 5 || parts[3].toLongLong() != QCoreApplication::applicationPid() || parts[4].toULongLong() != quint64(quintptr(at->window()))) return false;
     bool a = false, b = false, c = false;
     *pane = parts[0].toInt(&a);
     *tab = parts[1].toInt(&b);
@@ -175,6 +231,13 @@ protected:
         p.drawRect(rect().adjusted(1, 1, -1, -1));
     }
 };
+}
+
+QWidget *draggedTabWindow(const QMimeData *mime, int *pane, int *tab) {
+    int tabs = 0;
+    for (QWidget *top : QApplication::topLevelWidgets())
+        if (tabFrom(top, mime, pane, tab, &tabs)) return top;
+    return nullptr;
 }
 
 PaneSlot::PaneSlot(int paneId, QWidget *parent) : QWidget(parent), m_paneId(paneId) {
@@ -218,7 +281,7 @@ void PaneSlot::showZone(DropZone zone) {
 
 void PaneSlot::dragEnterEvent(QDragEnterEvent *event) {
     int pane = 0, tab = 0, tabs = 0;
-    if (!tabFrom(event->mimeData(), &pane, &tab, &tabs)) return;
+    if (!tabFrom(this, event->mimeData(), &pane, &tab, &tabs)) return;
     const DropZone zone = zoneAt(event->position().toPoint(), pane, tabs);
     if (zone != DropZone::None) event->acceptProposedAction(); else event->ignore();
     showZone(zone);
@@ -226,7 +289,7 @@ void PaneSlot::dragEnterEvent(QDragEnterEvent *event) {
 
 void PaneSlot::dragMoveEvent(QDragMoveEvent *event) {
     int pane = 0, tab = 0, tabs = 0;
-    if (!tabFrom(event->mimeData(), &pane, &tab, &tabs)) return;
+    if (!tabFrom(this, event->mimeData(), &pane, &tab, &tabs)) return;
     const DropZone zone = zoneAt(event->position().toPoint(), pane, tabs);
     if (zone != DropZone::None) event->acceptProposedAction(); else event->ignore();
     showZone(zone);
@@ -240,7 +303,7 @@ void PaneSlot::dragLeaveEvent(QDragLeaveEvent *event) {
 void PaneSlot::dropEvent(QDropEvent *event) {
     int pane = 0, tab = 0, tabs = 0;
     showZone(DropZone::None);
-    if (!tabFrom(event->mimeData(), &pane, &tab, &tabs)) return;
+    if (!tabFrom(this, event->mimeData(), &pane, &tab, &tabs)) return;
     const DropZone zone = zoneAt(event->position().toPoint(), pane, tabs);
     if (zone == DropZone::None) { event->ignore(); return; }
     event->acceptProposedAction();
@@ -256,7 +319,7 @@ PaneSplitter::PaneSplitter(Qt::Orientation orientation, QWidget *parent) : QSpli
 
 static bool paneAcceptsTab(PaneSlot *slot, const QPoint &at, const QMimeData *mime) {
     int pane = 0, tab = 0, tabs = 0;
-    return slot && tabFrom(mime, &pane, &tab, &tabs) && tab >= 0 && tab < tabs &&
+    return slot && tabFrom(slot, mime, &pane, &tab, &tabs) && tab >= 0 && tab < tabs &&
         slot->zoneAt(at, pane, tabs) != DropZone::None;
 }
 

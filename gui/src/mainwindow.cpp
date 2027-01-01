@@ -1565,6 +1565,7 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
         m_states.move(from, to);
         m_currentTab = m_tabs->currentIndex();
     });
+    connect(static_cast<PaneTabBar *>(m_tabs), &PaneTabBar::tabDraggedOut, this, [this](int tab, const QPoint &mouse, const QPoint &grip) { moveTabToNewWindow(m_host->id, tab, &mouse, grip); });
     connect(m_newTab, &QToolButton::clicked, this, [this] { newTab(); });
     connect(m_model, &ResultModel::searchFinished, this, &MainWindow::onSearchFinished);
     connect(m_model, &ResultModel::hintReady, this, [this](int kind, const QString &name, const QString &instead) {
@@ -1818,7 +1819,7 @@ void MainWindow::restoreTabs() {
         if (!m_options.homeSearchLast) t.query = m_options.homeSearch;
         applyHome(t);
         states.append(t);
-        QTimer::singleShot(0, this, [this] { applyHomeView(); });
+        QTimer::singleShot(0, this, [this] { if (!m_tabArrived) applyHomeView(); });
     }
     m_switching = true;
     m_states = states;
@@ -1965,6 +1966,7 @@ void MainWindow::showTabMenu(int at, const QPoint &global) {
     menu.addAction(QStringLiteral("New &Tab"), this, [this] { newTab(); });
     menu.addSeparator();
     menu.addAction(QStringLiteral("&Duplicate Tab"), this, [this, current] { duplicateTab(current); });
+    menu.addAction(I18n::text("Move Tab to New Window"), this, [this, current] { moveTabToNewWindow(m_host->id, current); })->setEnabled(tabCount() > 1 || paneCount() > 1);
     menu.addSeparator();
     QAction *reopen = menu.addAction(QStringLiteral("Re&open Closed Tab"), this, [this] { reopenClosedTab(0); });
     reopen->setEnabled(!m_closedTabs.isEmpty());

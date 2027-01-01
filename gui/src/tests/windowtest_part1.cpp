@@ -1011,7 +1011,7 @@ void section10(WindowTestContext &ctx) {
             }
         });
         QMetaObject::invokeMethod(&window, "tabMenu", Q_ARG(QPoint, QPoint(2, 2)));
-        check(names == QStringList({QStringLiteral("New Tab"), QString(), QStringLiteral("Duplicate Tab"), QString(), QStringLiteral("Reopen Closed Tab"), QString(),
+        check(names == QStringList({QStringLiteral("New Tab"), QString(), QStringLiteral("Duplicate Tab"), QStringLiteral("Move Tab to New Window"), QString(), QStringLiteral("Reopen Closed Tab"), QString(),
                                     QStringLiteral("Menu Bar"), QStringLiteral("Filter Bar"), QStringLiteral("Status Bar"), QString(), QStringLiteral("Folders"),
                                     QStringLiteral("Bookmarks"), QStringLiteral("Filters"), QStringLiteral("Preview"), QString(), QStringLiteral("Close Tab"),
                                     QStringLiteral("Close Other Tabs"), QStringLiteral("Close Tabs to the Right"), QString(), QStringLiteral("Split View")}),

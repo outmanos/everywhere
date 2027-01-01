@@ -21,6 +21,8 @@
 #include <QTimer>
 #include <QRegularExpression>
 #include <QFileInfo>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QScrollBar>
 #include <QStorageInfo>
 #include <QTableView>
@@ -158,6 +160,7 @@ void MainWindow::ensureMirror(PaneInfo *pane) {
     // The mirror outlives its pane by a moment, and what was clicked in it may be told only then.
     connect(pane->mirror, &MirrorPane::activateRequested, this, [this, paneId](int tab) { activatePane(paneById(paneId), tab); });
     connect(pane->mirror, &MirrorPane::resultsActivateRequested, this, [this, paneId] { activatePane(paneById(paneId), -1, true); });
+    connect(pane->mirror->tabs(), &PaneTabBar::tabDraggedOut, this, [this, paneId](int tab, const QPoint &mouse, const QPoint &grip) { moveTabToNewWindow(paneId, tab, &mouse, grip); });
     connect(pane->mirror, &MirrorPane::tabCloseRequested, this, [this, paneId](int tab) { closePaneTab(paneById(paneId), tab); });
     connect(pane->mirror, &MirrorPane::tabMoved, this, [this, paneId](int from, int to) {
         PaneInfo *pane = paneById(paneId);
@@ -331,6 +334,93 @@ void MainWindow::onTabDropped(PaneInfo *target, int sourcePane, int sourceTab, D
         receiver = splitPane(target, zone == DropZone::Left || zone == DropZone::Right ? Qt::Horizontal : Qt::Vertical, zone == DropZone::Right || zone == DropZone::Bottom, {moved});
     }
     finishMove(receiver, source);
+}
+
+// A tab leaves this window, with its place in the list and what is selected there.
+bool MainWindow::takeTab(int paneId, int tab, TabState *taken) {
+    PaneInfo *pane = paneById(paneId);
+    if (!pane) return false;
+    rememberSearch();
+    syncHostPane();
+    if (tab < 0 || tab >= pane->states.size() || (pane->states.size() == 1 && m_panes.size() == 1)) return false;
+    const bool shown = tab == pane->current;
+    *taken = pane->states.takeAt(tab);
+    if (tab < pane->current || pane->current >= pane->states.size()) pane->current = qMax(0, pane->current - 1);
+    if (pane->states.isEmpty()) {
+        if (pane != m_host) { removePane(pane); return true; }
+        const int at = static_cast<int>(m_panes.indexOf(pane));
+        finishMove(m_panes[at > 0 ? at - 1 : at + 1], pane);
+    } else if (pane != m_host) {
+        refreshMirror(pane);
+    } else if (shown) {
+        loadHostFromRecord();
+    } else {
+        m_switching = true;
+        m_states = pane->states;
+        m_tabs->removeTab(tab);
+        m_currentTab = pane->current;
+        m_switching = false;
+        updateTabBarVisible();
+    }
+    return true;
+}
+
+// A tab of another window comes here. `alone`: in place of the one tab of a window made for it.
+void MainWindow::receiveTab(const TabState &tab, int at, bool alone) {
+    syncHostPane();
+    if (alone) m_host->states.clear();
+    at = at < 0 ? static_cast<int>(m_host->states.size()) : qMin(at, static_cast<int>(m_host->states.size()));
+    m_host->states.insert(at, tab);
+    m_host->current = at;
+    loadHostFromRecord();
+}
+
+bool MainWindow::moveTabToWindow(int pane, int tab, MainWindow *target, int at) {
+    TabState moved;
+    if (!target || target == this || !takeTab(pane, tab, &moved)) return false;
+    target->rememberSearch();
+    target->receiveTab(moved, at, false);
+    target->bringToFront({});
+    return true;
+}
+
+MainWindow *MainWindow::moveTabToNewWindow(int pane, int tab, const QPoint *mouse, const QPoint &grip) {
+    const QByteArray columns = m_view->horizontalHeader()->saveState();
+    const QList<int> shown = shownColumns();
+    const QSize area = isMaximized() || isFullScreen() ? normalGeometry().size() : size();
+    const QPoint row = m_tabSpace->isVisible() || m_tabs->isVisible() ? m_tabs->mapTo(this, QPoint()) : QPoint();
+    TabState moved;
+    if (!takeTab(pane, tab, &moved)) return nullptr;
+    MainWindow *window = createWindow(false);
+    window->m_tabArrived = true;
+    window->m_showingColumns = true;
+    window->m_view->horizontalHeader()->restoreState(columns);
+    window->m_showingColumns = false;
+    window->m_view->horizontalHeader()->setSectionsMovable(true);
+    window->showColumns(shown, false);
+    window->resize(area);
+    if (mouse) {
+        // The tab stays under the mouse, as far as the screen has room for the top of the window.
+        QPoint to = *mouse - row - grip;
+        if (const QScreen *screen = QGuiApplication::screenAt(*mouse)) {
+            const QRect room = screen->availableGeometry();
+            to = {qBound(room.left() - area.width() / 2, to.x(), room.right() - area.width() / 2), qBound(room.top(), to.y(), qMax(room.top(), room.bottom() - 60))};
+        }
+        window->move(to);
+    }
+    window->receiveTab(moved, 0, true);
+    // A window that searches a file list or an ETP server: so does the one the tab is in now.
+    if (m_model->isRemote()) {
+        window->m_etpLinkType = m_etpLinkType;
+        window->m_model->connectEtp(m_model->remoteSettings());
+    } else if (!m_fileListPath.isEmpty()) {
+        window->openFileList(m_fileListPath);
+    }
+    window->show();
+    window->raise();
+    window->activateWindow();
+    window->m_search->setFocus();
+    return window;
 }
 
 // After tabs changed hands: the receiver becomes the working pane, and a pane left without tabs goes.

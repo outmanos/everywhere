@@ -1609,6 +1609,17 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
     }
     if ((event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove || event->type() == QEvent::Drop) && (searchTarget || tabTarget)) {
         auto *drop = static_cast<QDropEvent *>(event);
+        // A tab of another window goes where it is let go among these.
+        int pane = 0, moved = 0;
+        if (auto *source = tabTarget ? qobject_cast<MainWindow *>(draggedTabWindow(drop->mimeData(), &pane, &moved)) : nullptr; source && source != this) {
+            const QPoint where = drop->position().toPoint();
+            int before = watched == m_tabs ? m_tabs->tabAt(where) : -1;
+            if (before >= 0 && where.x() > m_tabs->tabRect(before).center().x()) ++before;
+            const bool taken = event->type() == QEvent::Drop ? source->moveTabToWindow(pane, moved, this, before) : source->tabCount() > 1 || source->paneCount() > 1;
+            drop->setDropAction(Qt::MoveAction);
+            drop->setAccepted(taken);
+            return true;
+        }
         if (!drop->mimeData()->hasUrls()) return false;
         const QString query = droppedPathSearch(drop->mimeData(), m_search->maxLength());
         if (query.isEmpty() || !(drop->possibleActions() & Qt::CopyAction)) { drop->ignore(); return true; }

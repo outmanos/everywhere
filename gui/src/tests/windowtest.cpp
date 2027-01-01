@@ -1462,6 +1462,7 @@ int windowTest(const QString &socket) {
     if (wanted("91")) section91(context);
     if (wanted("92")) section92(context);
     if (wanted("93")) section93(context);
+    if (wanted("94")) section94(context);
     failures += stuckBoxes;
     mark(false);
     std::printf("%d failed\n", failures);

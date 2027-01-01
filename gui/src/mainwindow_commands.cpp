@@ -489,6 +489,7 @@ void MainWindow::makeExtraCommands() {
         rebuildRecentFileLists();
     });
     add(m_hiddenFile, QStringLiteral("Duplicate Tab"), [this] { duplicateTab(m_currentTab); });
+    add(m_hiddenFile, QStringLiteral("Move Tab to New Window"), [this] { moveTabToNewWindow(m_host->id, m_currentTab); });
     for (int i = 1; i <= 10; ++i) add(m_hiddenFile, QStringLiteral("Select Tab %1").arg(i), [this, i] { setCurrentTab(i - 1); });
     add(m_hiddenFile, QStringLiteral("Omit"), [this] { omitSelected(false, false); });
     add(m_hiddenFile, QStringLiteral("Omit Extension"), [this] { omitSelected(true, false); });

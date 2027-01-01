@@ -531,6 +531,9 @@ void section90(WindowTestContext &ctx) {
         fresh();
         does(F + QStringLiteral("Duplicate Tab"), [&] { return window.tabCount() == 2 && window.query() == files; });
         oneTab();
+        window.newTab();
+        does(F + QStringLiteral("Move Tab to New Window"), [&] { return windows().size() == 2 && window.tabCount() == 1; });
+        closeOthers();
         does(F + QStringLiteral("New Window"), [&] { return windows().size() == 2; });
         const auto active = [&] { return qobject_cast<MainWindow *>(QApplication::activeWindow()); };
         window.activateWindow();
@@ -1099,3 +1102,134 @@ void section90(WindowTestContext &ctx) {
 }
 
 #include "windowtest_part8.moc"
+
+// A tab becomes a window of its own, or goes into another window.
+void section94(WindowTestContext &ctx) {
+    const auto &check = ctx.check;
+    MainWindow &window = ctx.window;
+    const auto until = [](const std::function<bool()> &done, int ms = 20000) {
+        QElapsedTimer t;
+        t.start();
+        while (!done() && t.elapsed() < ms) QCoreApplication::processEvents(QEventLoop::AllEvents | QEventLoop::WaitForMoreEvents, 20);
+        return done();
+    };
+    const auto others = [&] {
+        QList<MainWindow *> all;
+        for (QWidget *top : QApplication::topLevelWidgets())
+            if (auto *m = qobject_cast<MainWindow *>(top); m && m != &window && m->isVisible()) all << m;
+        return all;
+    };
+    const auto listed = [](const QString &query) {
+        AppSettings settings;
+        bool found = false;
+        const int n = settings.beginReadArray(QStringLiteral("closedTabs"));
+        for (int i = 0; i < n; ++i) {
+            settings.setArrayIndex(i);
+            found |= settings.value(QStringLiteral("query")).toString() == query;
+        }
+        settings.endArray();
+        return found;
+    };
+    const auto searched = [&](MainWindow *m) { return until([&] { return m->model()->rowCount() > 0 && !m->model()->isSearching(); }); };
+    const auto picks = [](const QTableView *v) {
+        QStringList files;
+        if (v)
+            for (const QModelIndex &row : v->selectionModel()->selectedRows(ResultModel::Name)) files << row.data().toString() + QLatin1Char('|') + row.siblingAtColumn(ResultModel::Path).data().toString();
+        return files;
+    };
+    window.unsplit();
+    PaneTabBar *bar = nullptr;
+    for (PaneTabBar *b : window.findChildren<PaneTabBar *>()) {
+        const QWidget *up = b;
+        while (up && !qobject_cast<const MirrorPane *>(up)) up = up->parentWidget();
+        if (!up) bar = b;
+    }
+    while (window.tabCount() > 1) window.closeTab(window.tabCount() - 1);
+    window.newTab();
+    window.setQuery(QStringLiteral("a closed tab"));
+    window.closeTab(1);
+    window.show();
+    window.resize(900, 500);
+    window.setQuery(QStringLiteral("ext:rs"));
+    window.runSearch();
+    searched(&window);
+
+    check(!window.moveTabToNewWindow(window.paneIdAt(0), 0) && others().isEmpty() && window.query() == QStringLiteral("ext:rs"), "the only tab of a window stays in it");
+
+    // A tab with a search, options, an order, a column, a selected file and a place in the list.
+    window.newTab();
+    window.setQuery(QStringLiteral("ext:rs s"));
+    window.sortBy(ResultModel::Size);
+    window.runSearch();
+    searched(&window);
+    const QList<int> columns = {ResultModel::Name, ResultModel::Size, ResultModel::Path};
+    const QList<int> before = window.shownColumns();
+    window.showColumns(columns, false);
+    window.selectOnly(7);
+    auto *list = window.findChild<QTableView *>(QStringLiteral("results"));
+    if (!list) list = ctx.view;
+    const int scroll = qMin(5, list->verticalScrollBar()->maximum());
+    list->verticalScrollBar()->setValue(scroll);
+    const QStringList picked = picks(list);
+    window.moveTabToNewWindow(window.paneIdAt(0), 1);
+    check(until([&] { return others().size() == 1; }) && window.tabCount() == 1 && window.query() == QStringLiteral("ext:rs"), "Move Tab to New Window takes the tab out of its window");
+    if (others().size() != 1) return;
+    MainWindow *out = others().first();
+    searched(out);
+    auto *outList = out->findChild<QTableView *>(QStringLiteral("results"));
+    if (!outList)
+        for (QTableView *v : out->findChildren<QTableView *>())
+            if (v->model() == out->model()) outList = v;
+    check(out->tabCount() == 1 && out->query() == QStringLiteral("ext:rs s") && out->sortColumn() == ResultModel::Size && out->shownColumns() == columns, "the new window has its search, its order and the columns");
+    check(until([&] { return !picked.isEmpty() && picks(outList) == picked; }, 5000) && outList && outList->verticalScrollBar()->value() == scroll, "and the same file is selected, at the same place of the list");
+    check(listed(QStringLiteral("a closed tab")) && !listed(QStringLiteral("ext:rs s")), "a tab that was moved is not among the recently closed tabs");
+    window.showColumns(before, false);
+
+    // The ends of a drag.
+    window.newTab();
+    window.setQuery(QStringLiteral("dragged"));
+    out->hide();  // (it may lie over this one)
+    window.raise();
+    const QPoint inside = window.mapToGlobal(QPoint(100, window.height() - 20));
+    until([&] { return QApplication::topLevelAt(inside) == &window; }, 2000);
+    const QPoint outside = window.mapToGlobal(QPoint(window.width() + 300, window.height() + 300));
+    bar->dragEnded(1, outside, true);
+    check(window.tabCount() == 2 && others().isEmpty(), "a drag taken back with Esc leaves the tab where it was");
+    bar->dragEnded(1, inside, false);
+    check(window.tabCount() == 2 && others().isEmpty(), "a tab let go on its own window stays");
+    bar->dragEnded(1, outside, false);
+    check(until([&] { return others().size() == 1; }) && window.tabCount() == 1, "a tab let go outside becomes a window");
+    out->show();
+    for (MainWindow *m : others())
+        if (m != out) m->close();
+    until([&] { return others().size() == 1; }, 3000);
+
+    // Along the row, the tabs change places as before.
+    window.newTab();
+    window.setQuery(QStringLiteral("second"));
+    until([&] { return bar->isVisible() && bar->count() == 2; }, 1000);
+    {
+        const QPointF from = bar->tabRect(1).center(), to = QPointF(bar->tabRect(0).left() + 4, from.y());
+        const auto send = [&](QEvent::Type type, const QPointF &at, Qt::MouseButton button, Qt::MouseButtons held) {
+            QMouseEvent e(type, at, bar->mapToGlobal(at), button, held, Qt::NoModifier);
+            QApplication::sendEvent(bar, &e);
+        };
+        send(QEvent::MouseButtonPress, from, Qt::LeftButton, Qt::LeftButton);
+        for (int i = 1; i <= 10; ++i) send(QEvent::MouseMove, from + (to - from) * i / 10, Qt::NoButton, Qt::LeftButton);
+        send(QEvent::MouseButtonRelease, to, Qt::LeftButton, Qt::NoButton);
+        until([] { return false; }, 400);
+    }
+    check(window.tabCount() == 2 && window.currentTab() == 0 && window.query() == QStringLiteral("second") && others().size() == 1, "a tab dragged along its row changes places and stays in the window");
+
+    // Into the other window, before its first tab.
+    check(window.moveTabToWindow(window.paneIdAt(0), 0, out, 0) && window.tabCount() == 1 && out->tabCount() == 2 && out->currentTab() == 0 && out->query() == QStringLiteral("second"), "a tab goes into another window, where it is dropped");
+    check(!window.moveTabToWindow(window.paneIdAt(0), 0, out) && window.tabCount() == 1, "but not the only one");
+
+    // Out of a split view: the pane left without tabs goes.
+    window.splitView(Qt::Horizontal);
+    window.setQuery(QStringLiteral("pane"));
+    window.moveTabToNewWindow(window.paneIdAt(1), 0);
+    check(until([&] { return others().size() == 2; }) && window.paneCount() == 1 && window.query() == QStringLiteral("ext:rs"), "the only tab of a pane becomes a window, and the pane goes");
+    for (MainWindow *m : others()) m->close();
+    until([&] { return others().isEmpty(); }, 3000);
+}

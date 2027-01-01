@@ -759,7 +759,7 @@ void MainWindow::resizePreset(int preset) {
 
 void MainWindow::newWindow() { createWindow(); }
 
-MainWindow *MainWindow::createWindow() {
+MainWindow *MainWindow::createWindow(bool shown) {
     // One program, one process: the new window shares this one's service connection and settings.
     auto *window = new MainWindow(m_socketPath, nullptr, true);
     window->setAttribute(Qt::WA_DeleteOnClose);
@@ -768,7 +768,7 @@ MainWindow *MainWindow::createWindow() {
     connect(window, &MainWindow::indexFixedDrivesRequested, this, &MainWindow::indexFixedDrivesRequested);
     connect(window, &MainWindow::indexVolumeRequested, this, &MainWindow::indexVolumeRequested);
     connect(window, &MainWindow::everythingIpcChanged, this, &MainWindow::everythingIpcChanged);
-    window->show();
+    if (shown) window->show();
     return window;
 }
 
