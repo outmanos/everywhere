@@ -601,6 +601,9 @@ QString storeLines(QWidget *page) {
     if (fast.isEmpty()) fast << QStringLiteral("none");
 #else
     Q_UNUSED(all);
+    // Without a line the backend keeps these two ready, as Everything does.
+    if (fast == QStringList{QStringLiteral("size"), QStringLiteral("date-modified")}) return out;
+    if (fast.isEmpty()) fast << QStringLiteral("none");
 #endif
     if (!fast.isEmpty()) out += QStringLiteral("fast-sort = %1\n").arg(fast.join(QStringLiteral(", ")));
     return out;
@@ -656,6 +659,9 @@ QWidget *indexes(const Actions &a) {
     QString savedLocation, savedSize = QStringLiteral("65536");
     bool savedMultiUser = false, savedJournal = true, savedRecent = true;
     QStringList savedFast, savedOmitted;
+#ifndef Q_OS_LINUX
+    savedFast = {QStringLiteral("size"), QStringLiteral("date-modified")};
+#endif
     if (readFields) {
         QFile conf(excludeConfigPath());
         if (conf.open(QIODevice::ReadOnly | QIODevice::Text))
@@ -677,6 +683,7 @@ QWidget *indexes(const Actions &a) {
                 else if (key.startsWith(QLatin1String("index-")) && !yes) savedOmitted << key.mid(6);
                 else if (key == QLatin1String("fast-sort")) {
                     allFast = false;
+                    savedFast.clear();
                     for (const QString &name : value.split(QRegularExpression(QStringLiteral("[,;]")), Qt::SkipEmptyParts)) savedFast << name.trimmed();
                 }
             }

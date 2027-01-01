@@ -120,6 +120,7 @@
 #include "glyphs.h"
 #endif
 
+#include "gridview.h"
 #include "mainwindow_p.h"
 
 #ifdef Q_OS_WIN
@@ -477,46 +478,6 @@ private:
 
 
 
-// The thumbnail grid. Picking a picture picks the whole row, as in the table.
-class GridView : public QListView {
-public:
-    using QListView::QListView;
-
-public:
-    // How many times the cells have been laid out, for tests.
-    int layouts = 0;
-    void doItemsLayout() override {
-        ++layouts;
-        QListView::doItemsLayout();
-    }
-    // Drags started from the grid, for tests; with dryDrags none is carried out (a drag waits for the mouse).
-    int drags = 0;
-    bool dryDrags = false;
-    void startDrag(Qt::DropActions actions) override {
-        ++drags;
-        if (!dryDrags) QListView::startDrag(actions);
-    }
-
-protected:
-    // Rows and pictures arrive all the time while scrolling. Every cell is the same size, so none of that changes
-    // the layout: a repaint is enough, and laying the whole grid out each time made it flicker.
-    void dataChanged(const QModelIndex &, const QModelIndex &, const QList<int> & = QList<int>()) override { viewport()->update(); }
-    // The grid shares the selection of the rows. While a program listens for accessibility, Qt lays out every cell to say
-    // where a selected one is, hidden or not: half a second for each click in a list of seven million files.
-    void selectionChanged(const QItemSelection &selected, const QItemSelection &deselected) override {
-        if (isHidden() || ResultsAccessible::tellSelected(this, selected, deselected)) QAbstractItemView::selectionChanged(selected, deselected);
-        else QListView::selectionChanged(selected, deselected);
-    }
-    void currentChanged(const QModelIndex &current, const QModelIndex &previous) override {
-        if (ResultsAccessible::tellCurrent(this, current)) QAbstractItemView::currentChanged(current, previous);
-        else QListView::currentChanged(current, previous);
-    }
-    QItemSelectionModel::SelectionFlags selectionCommand(const QModelIndex &index, const QEvent *event = nullptr) const override {
-        auto flags = QListView::selectionCommand(index, event);
-        if (flags != QItemSelectionModel::NoUpdate) flags |= QItemSelectionModel::Rows;
-        return flags;
-    }
-};
 }  // namespace mainwindow_detail
 using namespace mainwindow_detail;
 
@@ -1555,8 +1516,6 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
         for (int i = 0; i < m_filterActions.size(); ++i) m_filterActions[i]->setChecked(i == now);
         syncFilterViews();
         updateTabTitle(m_currentTab);
-        if (m_search->text() != m_shownText) m_filterScroll = -1;
-        else if (m_filterScroll < 0) m_filterScroll = activeView()->verticalScrollBar()->value();
         applyFilterSettings(now);
         searchLive();
     });
@@ -2282,11 +2241,24 @@ void MainWindow::setThumbnailSize(int pixels) {
     if (pixels == m_options.thumbnailSize) return;
     // Keep the current row in view through the change of row height.
     const QModelIndex keep = m_view->currentIndex();
+    const bool inView = keep.isValid() && activeView()->viewport()->rect().intersects(activeView()->visualRect(activeView() == m_view ? keep : keep.siblingAtColumn(ResultModel::Name)));
     Options o = m_options;
     o.thumbnailSize = pixels;
     if (pixels > 0) o.lastThumbnailSize = pixels;
+    if (pixels > 0 && m_options.thumbnailSize > 0) {
+        // From one size to another, a step of the wheel after the other: the rest of the options is as it was.
+        const Options before = m_options;
+        m_options = o;
+        m_model->setThumbnailSize(pixels);
+        showThumbnailSize();
+        o.save();
+        tellOptions(before, o);
+        // (The files at the top stay there by themselves.)
+        if (inView) activeView()->scrollTo(keep.siblingAtColumn(ResultModel::Name));
+        return;
+    }
     keepOptions(o);
-    if (keep.isValid()) activeView()->scrollTo(keep, QAbstractItemView::PositionAtCenter);
+    if (keep.isValid()) activeView()->scrollTo(keep.siblingAtColumn(ResultModel::Name), QAbstractItemView::PositionAtCenter);
 }
 
 #ifdef Q_OS_WIN

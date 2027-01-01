@@ -34,6 +34,8 @@ mod netindex;
 mod standalone;
 
 #[cfg(any(target_os = "linux", windows))]
+mod background;
+#[cfg(any(target_os = "linux", windows))]
 mod changelog;
 #[cfg(any(target_os = "linux", windows))]
 mod clients;

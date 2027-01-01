@@ -7,6 +7,8 @@
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::io;
+use std::path::Path;
 use std::sync::OnceLock;
 
 use rayon::prelude::*;
@@ -14,6 +16,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::fold::{fold, fold_into};
 use crate::props::{Field, PropNum, PropText, PropsRef};
+use crate::sortindex::stamp;
 use crate::{Index, NO_PARENT, omit};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1445,6 +1448,46 @@ impl Index {
     }
 }
 
+/// From so many hits on, a list is picked out of an order of everything when it is a good part of it.
+const BROAD: usize = 20_000;
+const ORDER_MAGIC: &[u8; 8] = b"EVWHNO01";
+
+/// What `hits` are, by number: 0 for an entry that is not among them, 1 for a file, 2 for a folder. Looked up in the order
+/// of the numbers, since an order jumps about in the index.
+pub(crate) fn kinds(index: &Index, entries: usize, hits: &[u32]) -> Vec<u8> {
+    let mut kinds = vec![0u8; entries];
+    for &id in hits {
+        kinds[id as usize] = 1 + u8::from(index.is_dir(id));
+    }
+    kinds
+}
+
+/// The folders and the files of `kinds` as they stand in `order`, or the other way round; all of them in the second list
+/// with `mix`.
+pub(crate) fn pick(order: &[u32], kinds: &[u8], descending: bool, mix: bool) -> (Vec<u32>, Vec<u32>) {
+    const PART: usize = 1 << 16;
+    let some = |ids: &[u32]| {
+        let (mut folders, mut files) = (Vec::new(), Vec::with_capacity(ids.len()));
+        let mut put = |id: u32| match kinds[id as usize] {
+            0 => {}
+            2 if !mix => folders.push(id),
+            _ => files.push(id),
+        };
+        if descending {
+            ids.iter().rev().for_each(|&id| put(id));
+        } else {
+            ids.iter().for_each(|&id| put(id));
+        }
+        (folders, files)
+    };
+    let mut parts: Vec<(Vec<u32>, Vec<u32>)> = order.par_chunks(PART).map(some).collect();
+    if descending {
+        parts.reverse();
+    }
+    let (folders, files): (Vec<_>, Vec<_>) = parts.into_iter().unzip();
+    (folders.concat(), files.concat())
+}
+
 impl NameOrder {
     /// What the order takes in memory.
     pub fn heap_bytes(&self) -> usize {
@@ -1676,11 +1719,75 @@ impl NameOrder {
         mix: bool,
         top: Option<usize>,
     ) -> bool {
+        // Many of all: they are picked out of the order there is, which is quicker than sorting even the first page, and
+        // then the list is done. Otherwise each page further down would be another sort.
+        if hits.len() >= BROAD && hits.len() >= self.order.len() / 16 {
+            let (folders, files) = pick(&self.order, &kinds(index, self.rank.len(), hits), descending, mix);
+            let picked = if descending { [files, folders].concat() } else { [folders, files].concat() };
+            if picked.len() == hits.len() {
+                hits.copy_from_slice(&picked);
+                return true;
+            }
+        }
         let keyed = hits.par_iter().map(|&id| {
             let group = u64::from(!mix && !index.is_dir(id));
             (group << 32) | u64::from(self.rank[id as usize])
         });
         self.place(keyed.collect(), hits, descending, top)
+    }
+
+    /// Sorts `ids` by a number for each, then by name; all of it the other way round when `descending`.
+    pub(crate) fn sort_by_number(
+        &self,
+        ids: &mut [u32],
+        number: impl Fn(u32) -> u64 + Sync,
+        descending: bool,
+    ) {
+        let mut keyed: Vec<(u64, u32)> =
+            ids.par_iter().map(|&id| (number(id), self.rank[id as usize])).collect();
+        keyed.par_sort_unstable();
+        if descending {
+            keyed.reverse();
+        }
+        for (slot, (_, place)) in ids.iter_mut().zip(keyed) {
+            *slot = self.order[place as usize];
+        }
+    }
+
+    /// Keeps the order beside the index file `source`, which was just written from the index it is of.
+    pub fn save(&self, path: &Path, source: &Path) -> io::Result<()> {
+        let (size, modified) = stamp(source)?;
+        crate::savefile::save(path, |file| {
+            file.write_all(ORDER_MAGIC)?;
+            file.write_all(&size.to_le_bytes())?;
+            file.write_all(&modified.to_le_bytes())?;
+            self.order.chunks(1 << 16).try_for_each(|ids| {
+                file.write_all(&ids.iter().flat_map(|id| id.to_le_bytes()).collect::<Vec<u8>>())
+            })
+        })
+    }
+
+    /// The order `save` kept, when it is the one of the index file `source` with `entries` entries.
+    pub fn load(path: &Path, source: &Path, entries: usize) -> Option<NameOrder> {
+        const HEAD: usize = 32;
+        let (size, modified) = stamp(source).ok()?;
+        let data = crate::savefile::load(path, (HEAD + entries * 4) as u64).ok()?;
+        let (head, ids) = data.split_at_checked(HEAD)?;
+        if ids.len() != entries * 4
+            || head[..8] != *ORDER_MAGIC
+            || head[8..16] != size.to_le_bytes()
+            || head[16..] != modified.to_le_bytes()
+        {
+            return None;
+        }
+        let order: Vec<u32> = ids.as_chunks::<4>().0.iter().map(|bytes| u32::from_le_bytes(*bytes)).collect();
+        // Every entry once, whatever the file says.
+        let mut rank = vec![u32::MAX; entries];
+        for (place, &id) in order.iter().enumerate() {
+            let slot = rank.get_mut(id as usize).filter(|slot| **slot == u32::MAX)?;
+            *slot = place as u32;
+        }
+        Some(NameOrder { rank, order, folders: OnceLock::new() })
     }
 
     /// Writes the entries of `keyed` (the lower half is the place in name order, the upper half what comes before it) into
@@ -2000,6 +2107,50 @@ mod tests {
         let copy = order.order.clone();
         order.insert(&idx, &[0, 1]);
         assert_eq!(order.order, copy);
+    }
+
+    #[test]
+    fn a_broad_list_is_picked_out_of_the_name_order() {
+        let mut b = IndexBuilder::new();
+        let root = b.push(b"/", NO_PARENT, 0, 0, FLAG_DIR).unwrap();
+        for i in 0..50_000u32 {
+            let flags = if i % 7 == 0 { FLAG_DIR } else { 0 };
+            b.push(format!("n{}", i.wrapping_mul(2_654_435_761) % 30_000).as_bytes(), root, 1, 1, flags)
+                .unwrap();
+        }
+        let idx = b.build();
+        let order = idx.name_order();
+        for every in [1, 2] {
+            let hits: Vec<u32> = (0..idx.len() as u32).filter(|id| id % every == 0).collect();
+            for (descending, mix) in [(false, false), (true, false), (false, true), (true, true)] {
+                let (mut got, mut want) = (hits.clone(), hits.clone());
+                assert!(order.sort_top(&idx, &mut got, descending, mix, Some(100)), "the whole list at once");
+                idx.sort_hits_mixed(&mut want, SortKey::Name, descending, &|_| None, None, mix);
+                assert!(got == want, "every {every}, descending {descending}, mix {mix}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_kept_name_order_is_read_back_only_for_its_index() {
+        let dir = std::env::temp_dir().join(format!("everywhere-name-order-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (db, kept) = (dir.join("index.db"), dir.join("index.names"));
+        let idx = sample();
+        let order = idx.name_order();
+        idx.save(&db).unwrap();
+        order.save(&kept, &db).unwrap();
+        assert_eq!(NameOrder::load(&kept, &db, idx.len()), Some(order.clone()));
+        assert_eq!(NameOrder::load(&kept, &db, idx.len() + 1), None, "of another number of entries");
+        // Well kept, but with an entry twice.
+        let mut twice = order.clone();
+        twice.order[0] = twice.order[1];
+        twice.save(&kept, &db).unwrap();
+        assert_eq!(NameOrder::load(&kept, &db, idx.len()), None);
+        order.save(&kept, &db).unwrap();
+        std::fs::write(&db, b"another index").unwrap();
+        assert_eq!(NameOrder::load(&kept, &db, idx.len()), None, "the index was written again since");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

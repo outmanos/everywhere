@@ -616,7 +616,8 @@ pub(crate) struct StoreConfig {
     /// `index-date-modified = no` (Options > Indexes, Everything's smallest memory recipe): the fields
     /// the index leaves out and reads from the disk when asked (`everywhere_core::omit`).
     pub omit: u8,
-    /// `fast-sort = size, date-modified, ...`: the orderings kept ready for sorting, as Everything's fast sorts.
+    /// `fast-sort = size, date-modified, ...`: the orderings kept ready for sorting, as Everything's fast sorts; those two
+    /// without a line, and none with `none`.
     pub fast_sorts: Vec<everywhere_core::SortKey>,
     /// Options > Indexes > Folders: `folder = PATH [| no-monitor] [| rescan MINUTES]`, indexed beside the drives or
     /// the chosen folder.
@@ -892,7 +893,8 @@ impl Default for StoreConfig {
             recent_changes: true,
             filelist_properties: false,
             omit: 0,
-            fast_sorts: Vec::new(),
+            // As in Everything.
+            fast_sorts: vec![everywhere_core::SortKey::Size, everywhere_core::SortKey::Modified],
             folders: Vec::new(),
             file_lists: Vec::new(),
             volumes: Vec::new(),
@@ -1153,6 +1155,7 @@ impl StoreConfig {
                     out.fast_sorts.clear();
                     for name in value.split([',', ';']).map(str::trim).filter(|n| !n.is_empty()) {
                         let key = match name {
+                            "none" => continue,
                             "size" => SortKey::Size,
                             "extension" => SortKey::Extension,
                             "date-modified" => SortKey::Modified,
@@ -2210,6 +2213,7 @@ mod tests {
                 everywhere_core::SortKey::Attributes
             ]
         );
+        assert!(StoreConfig::parse("fast-sort = none").unwrap().fast_sorts.is_empty());
         assert!(StoreConfig::parse("fast-sort = name").is_err());
         #[cfg(windows)]
         {

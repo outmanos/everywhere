@@ -1505,9 +1505,9 @@ void section15(WindowTestContext &ctx) {
         for (QWidget *widget : root->findChildren<QWidget *>()) {
             const int id = widget->property("canonicalTooltipSourceId").toInt();
             if (auto *box = qobject_cast<QCheckBox *>(widget)) {
-                // Chosen here: none without a fast-sort line on Windows, all of them for the Linux service.
+                // Chosen here: without a fast-sort line size and date modified on Windows, all of them for the Linux service.
                 const bool editable = WindowsStandalone::enabled || !QStandardPaths::findExecutable(QStringLiteral("pkexec")).isEmpty();
-                if (fastIds.contains(id) && box->isChecked() != WindowsStandalone::enabled && box->isEnabled() == editable) ++unavailableFast;
+                if (fastIds.contains(id) && box->isChecked() == (!WindowsStandalone::enabled || box->objectName() == QLatin1String("fast:size") || box->objectName() == QLatin1String("fast:date-modified")) && box->isEnabled() == editable) ++unavailableFast;
                 if (id == 1539) journalEnabled = box;
                 if (id == 1197) createdFast = box;
                 if (id == 1201) accessedFast = box;
@@ -1515,7 +1515,7 @@ void section15(WindowTestContext &ctx) {
             }
             if (id == 1541) journalSize = qobject_cast<QLineEdit *>(widget);
         }
-        check(unavailableFast == 6, "Indexes shows the six fast sorts, chosen here: none at first on Windows, all kept by the Linux service");
+        check(unavailableFast == 6, "Indexes shows the six fast sorts, chosen here: size and date modified at first on Windows, all kept by the Linux service");
         // On Windows the journal is the window's backend's; on Linux the service's, which an administrator may set.
         const bool journalEditable = WindowsStandalone::enabled || !QStandardPaths::findExecutable(QStringLiteral("pkexec")).isEmpty();
         check(journalEnabled && journalEnabled->isChecked() && journalEnabled->isEnabled() == journalEditable && journalSize &&

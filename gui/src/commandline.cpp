@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QLocalSocket>
+#include <QTimer>
 
 #ifdef Q_OS_UNIX
 #include <unistd.h>
@@ -623,8 +624,10 @@ bool SingleInstance::listen(const QString &named) {
                     return;
                 }
                 CommandLine request;
-                if (CommandLine::fromBytes(socket->readAll(), &request)) emit received(request);
+                const bool good = CommandLine::fromBytes(socket->readAll(), &request);
                 socket->disconnectFromServer();
+                // Later: the window may ask something first, and by the time that is answered this socket is gone.
+                if (good) QTimer::singleShot(0, this, [this, request] { emit received(request); });
             });
             connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
         }

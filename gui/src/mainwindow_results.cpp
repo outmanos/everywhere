@@ -471,7 +471,6 @@ void MainWindow::onSearchFinished(bool ok, const QString &error, qint64 millisec
     // The list on screen, and what is selected in it, is still that of another search: a refresh does not carry it into
     // the list of this one when that can be had.
     if (!ok && !m_keepSelection) m_typed = true;
-    if (!ok) m_filterScroll = -1;
     if (!ok && error == QLatin1String(ev::CancelledError)) {
         // What is on screen stays; the box may say something else now.
         m_keepSelection = false;
@@ -495,8 +494,6 @@ void MainWindow::onSearchFinished(bool ok, const QString &error, qint64 millisec
     m_serviceDown = false;
     m_resultsKey = m_runningKey;
     m_resultsPlainKey = m_runningPlainKey;
-    m_shownText = m_search->text();
-    const int filterScroll = std::exchange(m_filterScroll, -1);
     QScrollBar *bar = activeView()->verticalScrollBar();
     // Back on a tab: the list goes where it was left, and what was selected is selected again, as long as the list was
     // made by the same search: the same files, wherever they are now.
@@ -541,8 +538,6 @@ void MainWindow::onSearchFinished(bool ok, const QString &error, qint64 millisec
         // replaced goes back to where it was just before it was emptied.
         if (!m_model->lastSearchWasInPlace()) bar->setValue(qMin(m_scrollBeforeReset >= 0 ? m_scrollBeforeReset : m_restoreScroll, bar->maximum()));
         m_restoreScroll = -1;
-    } else if (filterScroll >= 0) {
-        bar->setValue(qMin(filterScroll, bar->maximum()));
     } else if (m_options.resetScrollOnSearch) {
         activeView()->scrollToTop();
     } else {

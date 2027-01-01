@@ -3710,7 +3710,7 @@ void section95(WindowTestContext &ctx) {
         ctx.check(before <= fits && fits >= qMin(150, made->filterBox()->fontMetrics().horizontalAdvance(QStringLiteral("Media (Visual)")) + 20) && most == 150 && made->searchBox()->width() > most,
                   "the filter box is as wide as the names of the filters, up to a limit");
     }
-    // Another filter leaves the list where it was, as far as it is long enough; another text shows its start.
+    // Another filter shows the start of the list, as another text does and as in Everything.
     if (made) {
         made->setFilter(0);
         made->setQuery(QStringLiteral("e"));
@@ -3725,7 +3725,7 @@ void section95(WindowTestContext &ctx) {
         made->setQuery(QStringLiteral("a"));
         made->runSearch();
         until([&] { return !made->model()->isSearching(); }, 5000);
-        ctx.check(there > 0 && after == there && bar->value() == 0, "another filter keeps the place in the list, another text goes to its start");
+        ctx.check(there > 0 && after == 0 && bar->value() == 0, "another filter goes to the start of the list, and so does another text");
         // A search that takes long empties the list of the one before; the same files in another order stay.
         made->model()->clearList();
         ctx.check(made->model()->rowCount() == 0 && made->model()->loadedRow(0) == nullptr, "the list can be emptied while a search runs");

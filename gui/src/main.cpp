@@ -603,7 +603,7 @@ int main(int argc, char **argv) {
             const QString real = QDir::fromNativeSeparators(qEnvironmentVariable("LOCALAPPDATA")) + QStringLiteral("/Everywhere");
             const QString own = backendData.path() + QStringLiteral("/Everywhere");
             QDir().mkpath(own);
-            for (const QString &name : QDir(real).entryList({QStringLiteral("index-*.db"), QStringLiteral("index-*.props")}, QDir::Files))
+            for (const QString &name : QDir(real).entryList({QStringLiteral("index-*.db"), QStringLiteral("index-*.names"), QStringLiteral("index-*.props")}, QDir::Files))
                 QFile::copy(real + QLatin1Char('/') + name, own + QLatin1Char('/') + name);
             // The backend also runs an ETP server on a free port, for the window's own ETP client to connect to.
             QTcpServer probe;

@@ -45,6 +45,7 @@ use everywhere_core::sortindex::MetadataOrders;
 use rayon::prelude::*;
 
 use crate::accounts::{Accounts, CONNECTIONS, Who};
+use crate::background::in_background;
 use crate::indexlists::{self, Follower, Most, Step};
 use crate::mountreader::{MountReader, Owner, Patience, Reading, Room};
 use crate::{etp, http};
@@ -511,24 +512,6 @@ fn on_own_threads<T: Send>(work: impl FnOnce() -> T + Send) -> T {
         idle.push(pool);
     }
     done
-}
-
-/// Runs `work`, and what it does in parallel, beside the threads searches use: a search does not wait behind the
-/// sorting of a new index.
-fn in_background<T: Send>(work: impl FnOnce() -> T + Send) -> T {
-    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
-    let pool = POOL.get_or_init(|| {
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2));
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(threads)
-            .thread_name(|n| format!("everywhere-bg{n}"))
-            .build()
-            .ok()
-    });
-    match pool {
-        Some(pool) => pool.install(work),
-        None => work(),
-    }
 }
 
 /// Blocks of this size or more go back to the system as soon as they are freed (`return_large_blocks`). Large

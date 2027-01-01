@@ -1475,6 +1475,23 @@ void MainWindow::keepHistory() {
     }
 }
 
+// The size of the pictures, and what shows which it is.
+void MainWindow::showThumbnailSize() {
+    const int px = m_options.thumbnailSize;
+    m_grid->setIconSize(QSize(px, px));
+    static_cast<CellDelegate *>(m_cells)->size = QSize(px, px);
+    m_grid->setGridSize(QSize(px + 28, px + 52));
+    for (int i = 0; i < 4; ++i)
+        if (m_viewModeActions[i]) {
+            const QSignalBlocker blocker(m_viewModeActions[i]);
+            m_viewModeActions[i]->setChecked(Options::ThumbnailPresets[i] == px);
+        }
+    if (m_detailsButton) {
+        m_detailsButton->setChecked(px == 0);
+        m_thumbsButton->setChecked(px > 0);
+    }
+}
+
 void MainWindow::applyOptions(const Options &o) {
     const Options previous = m_options;
     m_options = o;
@@ -1548,22 +1565,11 @@ void MainWindow::applyOptions(const Options &o) {
 #endif
         const bool hadFocus = m_view->hasFocus() || m_grid->hasFocus();
         const QModelIndex keep = m_view->currentIndex();
-        m_grid->setIconSize(QSize(px, px));
-        static_cast<CellDelegate *>(m_cells)->size = QSize(px, px);
-        m_grid->setGridSize(QSize(px + 28, px + 52));
+        showThumbnailSize();
         m_view->setVisible(px == 0);
         m_grid->setVisible(px > 0);
         if (hadFocus) activeView()->setFocus();
-        if (keep.isValid()) activeView()->scrollTo(keep);
-        for (int i = 0; i < 4; ++i)
-            if (m_viewModeActions[i]) {
-                const QSignalBlocker blocker(m_viewModeActions[i]);
-                m_viewModeActions[i]->setChecked(Options::ThumbnailPresets[i] == o.thumbnailSize);
-            }
-        if (m_detailsButton) {
-            m_detailsButton->setChecked(o.thumbnailSize == 0);
-            m_thumbsButton->setChecked(o.thumbnailSize > 0);
-        }
+        if (keep.isValid()) activeView()->scrollTo(keep.siblingAtColumn(ResultModel::Name));
     }
     statusBar()->setVisible(o.showStatusBar);
     m_filter->setVisible(o.showFilterBar);

@@ -1365,6 +1365,39 @@ void section57(WindowTestContext &ctx) {
         check(window.gridLayouts() == layoutsBefore, "data arriving repaints the grid without laying it out again");
         check(far.isValid() && far.width() >= 128 && far.height() >= 128 && hint.width() >= 128 && hint.height() >= 128, "grid cells of rows that have not arrived are as big as the others");
         (void)first;
+        // Every file of this computer: a step of the size, a notch of the wheel and a click do not depend on how many.
+        {
+            const QString before = window.query();
+            window.setQuery(QString());
+            settle([&] { window.runSearch(); });
+            const auto took = [&](const std::function<void()> &act) {
+                QElapsedTimer timer;
+                timer.start();
+                act();
+                g->viewport()->repaint();
+                return timer.nsecsElapsed() / 1e6;
+            };
+            QScrollBar *bar = g->verticalScrollBar();
+            bar->setValue(bar->maximum() / 2);
+            QApplication::processEvents();
+            const int top = g->indexAt(QPoint(40, 40)).row();
+            double zoom = 0, scroll = 0, click = 0;
+            for (int step = 0; step < 4; ++step) {
+                zoom = qMax(zoom, took([&] { window.setThumbnailSize(step % 2 ? 128 : 144); QApplication::processEvents(); }));
+                scroll = qMax(scroll, took([&] { bar->setValue(bar->value() + bar->singleStep()); }));
+                click = qMax(click, took([&] { window.selectOnly(g->indexAt(QPoint(40, 40)).row()); }));
+            }
+            std::printf("  thumbnails of %d files: %.1f ms a step of the size, %.1f ms a step of scrolling, %.1f ms a click\n", model->rowCount(), zoom, scroll, click);
+            const int now = g->indexAt(QPoint(40, 40)).row();
+            std::printf("  first file: %d, then %d\n", top, now);
+            check(top > 0 && qAbs(now - top) < 200, "the files on the screen stay there while the pictures get larger and smaller");
+            // Generous, for a busy computer: laying out a million cells took many times that.
+            check(zoom < 250 && scroll < 250 && click < 250, "the size, the wheel and a click are quick in a grid of every file");
+            g->scrollTo(model->index(model->rowCount() - 1, ResultModel::Name));
+            check(g->viewport()->rect().contains(g->visualRect(model->index(model->rowCount() - 1, ResultModel::Name))), "and its last file can be scrolled to");
+            window.setQuery(before);
+            settle([&] { window.runSearch(); });
+        }
         // A refresh waits while the list is being scrolled, so that the pages scrolling asks for are not held up by it.
         {
             QScrollBar *bar = g->verticalScrollBar();

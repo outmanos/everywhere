@@ -1,5 +1,6 @@
 //! Bounded, incremental orderings for broad metadata searches. IDs survive ordinary updates;
 //! callers invalidate the epoch on compaction/rescan and supply changed IDs after each update.
+use crate::sort::{kinds, pick};
 use crate::{Index, NameOrder, SortKey};
 use rayon::prelude::*;
 use std::cmp::Ordering;
@@ -42,7 +43,8 @@ pub struct MetadataOrders {
     pub patches: u64,
     pub hits: u64,
 }
-fn stamp(path: &Path) -> io::Result<(u64, u128)> {
+/// What tells one writing of a file from another.
+pub(crate) fn stamp(path: &Path) -> io::Result<(u64, u128)> {
     let metadata = path.metadata()?;
     Ok((
         metadata.len(),
@@ -78,7 +80,7 @@ impl MetadataOrders {
         // An order by a field the index leaves out would be as old as the last look at the disk.
         if !KEYS.contains(&key)
             || index.leaves_out(key)
-            || hits.len() < index.len() / 4
+            || hits.len() < index.len() / 16
             || index.len().saturating_mul(4) > BUDGET
         {
             return false;
@@ -86,18 +88,19 @@ impl MetadataOrders {
         let at = self.ensure(index, key, epoch, names);
         let entry = &mut self.entries[at];
         entry.used = self.clock;
-        let mut wanted = vec![false; index.len()];
-        for &id in hits.iter() {
-            wanted[id as usize] = true;
-        }
-        let ordered: Box<dyn Iterator<Item = &u32>> =
-            if descending { Box::new(entry.ids.iter().rev()) } else { Box::new(entry.ids.iter()) };
+        let kinds = kinds(index, index.len(), hits);
         if key == SortKey::Size || key == SortKey::Extension && !mix {
-            let (mut folders, files): (Vec<u32>, Vec<u32>) =
-                ordered.copied().filter(|&id| wanted[id as usize]).partition(|&id| index.is_dir(id));
+            let (mut folders, files) = pick(&entry.ids, &kinds, descending, false);
             // File sizes are shared metadata. Folder totals belong to the caller's visibility scope.
             if key == SortKey::Size {
-                index.sort_hits_mixed(&mut folders, key, descending, &|_| None, totals, true);
+                match (names.filter(|names| names.fits(index.len())), totals) {
+                    (Some(names), Some(totals)) => names.sort_by_number(
+                        &mut folders,
+                        |id| index.shown_size(id, Some(totals)),
+                        descending,
+                    ),
+                    _ => index.sort_hits_mixed(&mut folders, key, descending, &|_| None, totals, true),
+                }
             }
             hits.clear();
             // A folder has no extension, so it comes before every file that has one, and here before those without.
@@ -123,14 +126,9 @@ impl MetadataOrders {
                 hits.extend(b);
             }
         } else {
-            let mut position = 0;
-            for &id in ordered {
-                if wanted[id as usize] {
-                    hits[position] = id;
-                    position += 1;
-                }
-            }
-            debug_assert_eq!(position, hits.len());
+            let (_, picked) = pick(&entry.ids, &kinds, descending, true);
+            debug_assert_eq!(picked.len(), hits.len());
+            *hits = picked;
         }
         self.hits += 1;
         true

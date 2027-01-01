@@ -791,9 +791,9 @@ void section67(WindowTestContext &ctx) {
             apply->click();
             return true;
         };
-        const bool fastSet = applyFast(true);
-        const bool fastWritten = read().contains(QLatin1String("fast-sort = size, date-modified"));
-        const bool fastCleared = applyFast(false) && !read().contains(QLatin1String("fast-sort"));
+        const bool fastSet = applyFast(false);
+        const bool fastWritten = read().contains(QLatin1String("fast-sort = none"));
+        const bool fastCleared = applyFast(true) && !read().contains(QLatin1String("fast-sort"));
         check(fastSet && fastWritten && fastCleared, "the fast sorts chosen on the Indexes page go to the backend's config file, and come out again");
         // Index recent changes: off writes recent-changes = no and restarts the backend; on takes the line out.
         auto applyRecent = [&](bool on) {

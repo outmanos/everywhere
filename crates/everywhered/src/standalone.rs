@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
+use crate::background::in_background;
 use everywhere_core::content::{Algo, ContentSource, ShellValue};
 use everywhere_core::exclude::Excludes;
 use everywhere_core::filelist::{self, FileList};
@@ -50,11 +51,16 @@ struct Snapshot {
 
 impl Snapshot {
     /// The snapshot of an index that was just made or read, to be changed in place from here on.
-    fn of(mut index: Index) -> Self {
+    fn of(index: Index) -> Self {
+        Self::with_order(index, None)
+    }
+
+    /// The same with the name order that was kept of this index, when there is one: making it is most of the work.
+    fn with_order(mut index: Index, kept: Option<NameOrder>) -> Self {
         index.keep_children();
         Self {
             totals: Arc::new(index.folder_totals()),
-            name_order: RwLock::new(index.name_order()),
+            name_order: RwLock::new(kept.unwrap_or_else(|| index.name_order())),
             index: Some(index),
             ..Self::default()
         }
@@ -77,6 +83,24 @@ impl Snapshot {
         }
         self.name_order.read().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+/// Where the name order of the saved index `path` is kept.
+fn names_file(path: &Path) -> PathBuf {
+    path.with_extension("names")
+}
+
+/// Saves the index of `snapshot` and, for the next start, its name order. (File lists are left out of a saved index, so
+/// what comes back has other numbers.) Without the order the next start makes it again, so that it fails is only said.
+fn save_with_names(snapshot: &Snapshot, index: &Index, path: &Path) -> io::Result<()> {
+    index.save(path)?;
+    let names = names_file(path);
+    if index.has_lists() {
+        let _ = std::fs::remove_file(names);
+    } else if let Err(error) = snapshot.names(index).save(&names, path) {
+        eprintln!("everywhere: could not save the name order for the next start: {error}");
+    }
+    Ok(())
 }
 
 /// Which index a connection's list is of. The list keeps numbers of entries and not the index itself, which would stay
@@ -299,7 +323,11 @@ impl FolderIndex {
             .filter(|index| cache_fits(index, root.as_deref()))
             // A label may have changed since the index was saved.
             .map(refresh_volume_labels)
-            .map(|index| Arc::new(Snapshot { version: 1, ..Snapshot::of(index) }))
+            .map(|index| {
+                let kept =
+                    cache.as_deref().and_then(|path| NameOrder::load(&names_file(path), path, index.len()));
+                Arc::new(Snapshot { version: 1, ..Snapshot::with_order(index, kept) })
+            })
             .unwrap_or_default();
         Arc::new(Self {
             root,
@@ -866,7 +894,8 @@ impl FolderIndex {
         let mut built = false;
         for key in keys {
             if !orders.ready(key, epoch) {
-                built |= orders.prepare(index, key, epoch, Some(&snapshot.names(index)));
+                let (orders, names) = (&mut *orders, &*snapshot.names(index));
+                built |= in_background(|| orders.prepare(index, key, epoch, Some(names)));
             }
         }
         built
@@ -1467,7 +1496,7 @@ impl FolderIndex {
             return;
         };
         self.usn_dirty.store(false, Ordering::Release);
-        match index.save(path) {
+        match save_with_names(&current, index, path) {
             Ok(()) => self.save_usn(self.usn.lock().unwrap_or_else(|e| e.into_inner()).volumes.clone()),
             Err(error) => eprintln!("everywhere: could not save the index: {error}"),
         }
@@ -1630,7 +1659,7 @@ impl FolderIndex {
         let index = if excludes.is_empty() { index } else { index.filtered(excludes) };
         let mut index = with_volume_labels(index);
         index.omit(self.omit.load(Ordering::Relaxed));
-        let mut snapshot = Snapshot::of(index);
+        let mut snapshot = in_background(|| Snapshot::of(index));
         let _writer = self.live_lock.lock().unwrap_or_else(|error| error.into_inner());
         let mut current = self.current.write().unwrap_or_else(|e| e.into_inner());
         snapshot.version = current.version.wrapping_add(1);
@@ -2148,7 +2177,8 @@ impl FolderIndex {
             });
             // The version and scan are given when it is served: live changes made new versions meanwhile.
             let mut snapshot = match result {
-                Ok(index) => Snapshot::of(index),
+                // The last index is searched meanwhile.
+                Ok(index) => in_background(|| Snapshot::of(index)),
                 Err(error) => Snapshot { error: Some(error.to_string()), ..Snapshot::default() },
             };
             // Keep what the scan found for the next start, before it is served. A scan that kept drives' parts is kept
@@ -2164,7 +2194,7 @@ impl FolderIndex {
                 if let Some(folder) = path.parent() {
                     let _ = std::fs::create_dir_all(folder);
                 }
-                match index.save(path) {
+                match save_with_names(&snapshot, index, path) {
                     Err(error) => {
                         eprintln!("everywhere: could not save the index for the next start: {error}")
                     }
@@ -3267,23 +3297,21 @@ impl Session {
                                             self.mix,
                                             Some(need),
                                         )
-                                    } else if state
-                                        .fast_sorts
-                                        .read()
-                                        .unwrap_or_else(|e| e.into_inner())
-                                        .contains(&column)
-                                        && state.orders.lock().unwrap_or_else(|e| e.into_inner()).order(
-                                            index,
-                                            column,
-                                            descending,
-                                            FolderIndex::epoch(&snapshot),
-                                            hits,
-                                            Some(&snapshot.totals),
-                                            self.mix,
-                                            Some(&snapshot.names(index)),
-                                        )
-                                    {
-                                        // A fast sort: the ordering kept ready (for a broad search).
+                                    } else if column == SortKey::Path {
+                                        snapshot.names(index).sort_by_path(index, hits, descending, self.mix);
+                                        true
+                                    } else if state.orders.lock().unwrap_or_else(|e| e.into_inner()).order(
+                                        index,
+                                        column,
+                                        descending,
+                                        FolderIndex::epoch(&snapshot),
+                                        hits,
+                                        Some(&snapshot.totals),
+                                        self.mix,
+                                        Some(&snapshot.names(index)),
+                                    ) {
+                                        // The ordering kept for broad searches: the chosen fast sorts are ready before
+                                        // anybody asks (`prepare_fast_sorts`), the others from the first time on.
                                         true
                                     } else if state
                                         .prop_fast_sort(&snapshot, column, descending, self.mix, hits)
@@ -5897,6 +5925,33 @@ f: network
             local::PropSettings::default().skip_recall,
             "a file kept online is not downloaded by default"
         );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// Making the name order is most of what a start takes: the one kept with the index is used, and made anew when it is not
+    /// that index's.
+    #[test]
+    fn the_name_order_is_kept_with_the_index() {
+        let base = std::env::temp_dir().join(format!("everywhere-kept-names-{}", std::process::id()));
+        let (tree, cache) = (base.join("tree"), base.join("index-test.db"));
+        std::fs::create_dir_all(&tree).unwrap();
+        for name in ["b.txt", "a.txt", "C.txt"] {
+            std::fs::write(tree.join(name), b"x").unwrap();
+        }
+        let state = folder_index(Some(tree.clone()), Some(cache.clone()));
+        state.rescan();
+        wait_for_scan(&state);
+        let kept = names_file(&cache);
+        let order_of = |state: &FolderIndex| {
+            let snapshot = Arc::clone(&state.current.read().unwrap());
+            snapshot.names(snapshot.index.as_ref().unwrap()).clone()
+        };
+        let entries = Index::load(&cache).unwrap().len();
+        assert_eq!(NameOrder::load(&kept, &cache, entries).as_ref(), Some(&order_of(&state)));
+        drop(state);
+        assert_eq!(order_of(&folder_index(Some(tree.clone()), Some(cache.clone()))).entries(), entries);
+        std::fs::write(&kept, b"damaged").unwrap();
+        assert_eq!(order_of(&folder_index(Some(tree), Some(cache))).entries(), entries);
         std::fs::remove_dir_all(base).unwrap();
     }
 
