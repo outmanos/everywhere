@@ -1264,6 +1264,19 @@ void section57(WindowTestContext &ctx) {
             window.openFileList(QString());
         }
 #endif
+#ifdef Q_OS_WIN
+        // Of a file that is not a picture the thumbnail Windows makes is shown: every Windows has one of a font.
+        {
+            const QString font = area.path() + QStringLiteral("/a font.ttf");
+            QFile::copy(qEnvironmentVariable("SystemRoot") + QStringLiteral("/Fonts/arial.ttf"), font);
+            QElapsedTimer clock;
+            clock.start();
+            while (thumbs.lookup(font, 5, 128).isNull() && clock.elapsed() < 10000) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            const QSize size = thumbs.lookup(font, 5, 128).size();
+            if (qMax(size.width(), size.height()) != 128) std::printf("  the font's is %dx%d after %lld ms\n", size.width(), size.height(), static_cast<long long>(clock.elapsed()));
+            check(qMax(size.width(), size.height()) == 128, "a font shows the thumbnail Windows makes of it");
+        }
+#else
         // Of a file that is not a picture the desktop's own thumbnail is shown, when it is of the file as it is now.
         {
             const QString desktopBefore = Thumbnails::desktopFolder();
@@ -1303,6 +1316,7 @@ void section57(WindowTestContext &ctx) {
             check(shown(stale).isEmpty() && shown(none).isEmpty(), "one made of an older file is not shown, and a file without one has its icon");
             Thumbnails::setDesktopFolder(desktopBefore);
         }
+#endif
         // A file that is not a picture, called one, stays without a thumbnail and does not break anything.
         const QString broken = area.path() + QStringLiteral("/broken.png");
         QFile bad(broken);
