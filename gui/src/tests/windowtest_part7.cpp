@@ -2363,7 +2363,15 @@ void section85(WindowTestContext &ctx) {
         beside->close();
     }
     // A search of contents says how far it is, and ends when cancelled or when another text is typed (#406, #409).
-    {
+    const auto toRead = [&] {
+        ev::Client client(ctx.socket);
+        ev::Results found;
+        QString error;
+        return client.search(QStringLiteral("file: \"C:\\Windows\\\" size:1..32kb"), ev::Fresh, ev::SortName, 0, 0, 0, &found, &error) ? found.total : 0;
+    }();
+    if (toRead < 5000) {
+        std::printf("  skipped: the folder is too small: %llu files of C:\\Windows to search the contents of (EVERYWHERE_TEST_FOLDER=C:\\ has them)\n", static_cast<unsigned long long>(toRead));
+    } else {
         const QString slow = QStringLiteral("file: \"C:\\Windows\\\" size:1..32kb content:\"no file has these words %1\"").arg(QCoreApplication::applicationPid());  // small ones: a search may read 2 GB
         const auto another = [&](int n) { return QString(slow).replace(QStringLiteral("no file"), QStringLiteral("not one file %1").arg(n)); };
         window.sortBy(ResultModel::Name);
