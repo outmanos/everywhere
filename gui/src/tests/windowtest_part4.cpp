@@ -3,6 +3,7 @@
 #include <atomic>
 #include <thread>
 #include <chrono>
+#include <QAccessible>
 #include <QDirIterator>
 #include <QRandomGenerator>
 #include <QStandardPaths>
@@ -1383,6 +1384,23 @@ void section57(WindowTestContext &ctx) {
             check(seen > 20 && empty == 0, qPrintable(QStringLiteral("after dragging the scroll bar far, the first paint has every row that shows (seen %1, empty %2)").arg(seen).arg(empty)));
         }
         window.setThumbnailSize(0);
+        // A click in the rows leaves the hidden grid alone, also while a program listens for accessibility (Qt would lay
+        // out every cell), and asks the service for nothing the status bar does not show.
+        {
+            const bool listening = QAccessible::isActive();
+            QAccessible::setActive(true);
+            const int layouts = window.gridLayouts();
+            int asked = 0;
+            const auto hashes = QObject::connect(model, &ResultModel::requestHashes, [&] { ++asked; });
+            window.selectOnly(1);
+            QApplication::processEvents();
+            window.selectOnly(0);
+            QApplication::processEvents();
+            QObject::disconnect(hashes);
+            QAccessible::setActive(listening);
+            check(window.gridLayouts() == layouts && asked == 0,
+                  qPrintable(QStringLiteral("selecting a row does not lay out the hidden grid and asks for no run counts (%1 layouts, %2 asked)").arg(window.gridLayouts() - layouts).arg(asked)));
+        }
         // The size is free, 32 to 256: a step is 16 pixels, and details come back below the smallest.
         window.setThumbnailSize(0);
         window.stepViewMode(1);

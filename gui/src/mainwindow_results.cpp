@@ -615,14 +615,16 @@ QMap<QChar, QString> MainWindow::statusValues(int row, const QString &formats) c
             v[QLatin1Char('p')] = cell(ResultModel::Path);
             v[QLatin1Char('s')] = ResultModel::formatSizeAuto(r->size);
             v[QLatin1Char('e')] = cell(ResultModel::Extension);
-            v[QLatin1Char('t')] = ResultModel::typeName(QString::fromUtf8(r->name()), r->isDir());
+            // Windows is asked for it, which can take long.
+            if (formats.contains(QLatin1String("$t"))) v[QLatin1Char('t')] = ResultModel::typeName(QString::fromUtf8(r->name()), r->isDir());
             v[QLatin1Char('m')] = cell(ResultModel::Modified);
             v[QLatin1Char('c')] = cell(ResultModel::Created);
             v[QLatin1Char('a')] = cell(ResultModel::Accessed);
             v[QLatin1Char('b')] = cell(ResultModel::Attributes);
             v[QLatin1Char('d')] = cell(ResultModel::RecentlyChanged);
-            v[QLatin1Char('r')] = cell(ResultModel::RunCount);
-            v[QLatin1Char('u')] = cell(ResultModel::DateRun);
+            // The service is asked for these, for a page of rows each, and the list is painted again when they come.
+            if (formats.contains(QLatin1String("$r"))) v[QLatin1Char('r')] = cell(ResultModel::RunCount);
+            if (formats.contains(QLatin1String("$u"))) v[QLatin1Char('u')] = cell(ResultModel::DateRun);
         }
     }
     v[QLatin1Char('l')] = m_fileListPath.isEmpty() ? QString() : QFileInfo(m_fileListPath).fileName();
@@ -1102,7 +1104,7 @@ void MainWindow::onUpdateFinished(bool ok) {
     m_searching = false;
     if (m_rowsMoving && !m_anchor.isValid() && m_anchorTo >= 0) m_anchor = m_model->index(m_anchorTo, 0);
     if (m_rowsMoving && m_currentTo >= 0 && m_view->currentIndex().row() != m_currentTo) placeCurrent(m_currentTo);
-    m_rowsMoving = false;
+    if (std::exchange(m_rowsMoving, false)) emit rowsMoved();
     const bool refresh = m_refreshAfterUpdate;
     m_refreshAfterUpdate = false;
     const auto count = [](const ev::Ranges &ranges) {

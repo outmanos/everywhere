@@ -501,6 +501,12 @@ protected:
     // Rows and pictures arrive all the time while scrolling. Every cell is the same size, so none of that changes
     // the layout: a repaint is enough, and laying the whole grid out each time made it flicker.
     void dataChanged(const QModelIndex &, const QModelIndex &, const QList<int> & = QList<int>()) override { viewport()->update(); }
+    // The grid shares the selection of the rows. While a program listens for accessibility, Qt lays out every cell to say
+    // where a selected one is, hidden or not: half a second for each click in a list of seven million files.
+    void selectionChanged(const QItemSelection &selected, const QItemSelection &deselected) override {
+        if (isHidden()) QAbstractItemView::selectionChanged(selected, deselected);
+        else QListView::selectionChanged(selected, deselected);
+    }
     QItemSelectionModel::SelectionFlags selectionCommand(const QModelIndex &index, const QEvent *event = nullptr) const override {
         auto flags = QListView::selectionCommand(index, event);
         if (flags != QItemSelectionModel::NoUpdate) flags |= QItemSelectionModel::Rows;
@@ -1029,7 +1035,8 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
         m_searchInAction->setVisible(first && first->isDir());
     };
     connect(file, &QMenu::aboutToShow, this, updateFileSelection);
-    connect(m_view->selectionModel(), &QItemSelectionModel::selectionChanged, this, updateFileSelection);
+    connect(m_view->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this, updateFileSelection] { if (!m_rowsMoving) updateFileSelection(); });
+    connect(this, &MainWindow::rowsMoved, this, updateFileSelection);
     updateFileSelection();
     // Commands without a place in E0's File menu.
     {
@@ -1137,7 +1144,8 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
     };
     connect(edit, &QMenu::aboutToShow, this, updateEditSelection);
     connect(advanced, &QMenu::aboutToShow, this, updateEditSelection);
-    connect(m_view->selectionModel(), &QItemSelectionModel::selectionChanged, this, updateEditSelection);
+    connect(m_view->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this, updateEditSelection] { if (!m_rowsMoving) updateEditSelection(); });
+    connect(this, &MainWindow::rowsMoved, this, updateEditSelection);
     connect(QApplication::clipboard(), &QClipboard::dataChanged, this, [this, updateEditSelection] {
         m_clipboardChanged = true;
         updateEditSelection();
@@ -1633,7 +1641,8 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
     connect(m_view->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] {
         // (Also what is selected while a refresh is out; that the list goes empty then is not the user's doing.)
         if (!m_placing && !m_rowsMoving && (!m_searching || hasSelection())) m_notSelected = 0;
-        updateSelectionStatus();
+        // An update says so for each piece of the list that comes or goes: it is seen to once, at its end (`rowsMoved`).
+        if (!m_rowsMoving) updateSelectionStatus();
         // Tell the service what is selected, a moment after the user stops: it keeps the selection
         // by entry, so it can be found again when the list changes. Not while a search is under way,
         // since the list is being replaced and the selection with it.

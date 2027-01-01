@@ -529,6 +529,8 @@ public:
     void keepHistory();
 
 signals:
+    // An update of the list is done; the selection may have moved with its rows.
+    void rowsMoved();
     void indexFolderRequested();
     void indexFixedDrivesRequested();
     void indexVolumeRequested(const QString &root);
