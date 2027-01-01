@@ -1,6 +1,8 @@
 #include "protocol.h"
 #include "searchlists.h"
 
+#include <QWaitCondition>
+#include <QThread>
 #include <QtEndian>
 #include <QDeadlineTimer>
 #include <QElapsedTimer>
@@ -294,8 +296,34 @@ bool Client::connectEtp(const EtpConnection &settings, std::shared_ptr<std::atom
     return true;
 }
 
+static QMutex g_heldLock;
+static QWaitCondition g_heldOver;
+static bool g_held = false;
+
+void Client::setHeld(bool held) {
+    QMutexLocker lock(&g_heldLock);
+    g_held = held;
+    if (!held) g_heldOver.wakeAll();
+}
+
+bool Client::held() {
+    QMutexLocker lock(&g_heldLock);
+    return g_held;
+}
+
 bool Client::connectNow(QString *error) {
     if (m_socket.state() == QLocalSocket::ConnectedState) return true;
+    {
+        QMutexLocker lock(&g_heldLock);
+        while (g_held) {
+            const bool unwanted = (m_unwanted && m_unwanted()) || (m_waiting && !m_waiting());
+            if (!m_patient || unwanted || QThread::currentThread()->isInterruptionRequested()) {
+                *error = unwanted ? QString::fromLatin1(CancelledError) : QStringLiteral("cannot reach the Everywhere service");
+                return false;
+            }
+            g_heldOver.wait(&g_heldLock, 50);
+        }
+    }
     m_socket.abort();
     m_socket.connectToServer(m_path);
     if (!m_socket.waitForConnected(500)) {
@@ -346,7 +374,7 @@ void Client::rename(quint64 name) {
 
 bool Client::cancelSearches(const QString &socketPath, QString *error, quint64 name) {
     QLocalSocket socket;
-    socket.connectToServer(socketPath);
+    if (!held()) socket.connectToServer(socketPath);
     if (!socket.waitForConnected(500)) {
         *error = QStringLiteral("cannot reach the Everywhere service");
         return false;
@@ -364,7 +392,7 @@ bool Client::cancelSearches(const QString &socketPath, QString *error, quint64 n
 
 static bool askRescan(const QString &socketPath, const QByteArray &request, QString *error) {
     QLocalSocket socket;
-    socket.connectToServer(socketPath);
+    if (!Client::held()) socket.connectToServer(socketPath);
     if (!socket.waitForConnected(500)) {
         *error = QStringLiteral("cannot reach the Everywhere service");
         return false;
@@ -401,7 +429,7 @@ bool Client::rescanMount(const QString &socketPath, const QByteArray &mountPoint
 
 bool Client::setRunCount(const QString &socketPath, const QByteArray &path, quint32 count, QString *error) {
     QLocalSocket socket;
-    socket.connectToServer(socketPath);
+    if (!held()) socket.connectToServer(socketPath);
     if (!socket.waitForConnected(500)) {
         *error = QStringLiteral("cannot reach the Everywhere service");
         return false;
@@ -433,7 +461,7 @@ bool Client::setRunCount(const QString &socketPath, const QByteArray &path, quin
 
 int Client::importRuns(const QString &socketPath, const QList<RunItem> &items, QString *error) {
     QLocalSocket socket;
-    socket.connectToServer(socketPath);
+    if (!held()) socket.connectToServer(socketPath);
     if (!socket.waitForConnected(500)) {
         *error = QStringLiteral("cannot reach the Everywhere service");
         return 0;

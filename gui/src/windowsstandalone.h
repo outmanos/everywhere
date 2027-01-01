@@ -53,6 +53,9 @@ public:
     ~Backend();
     const QString &socket() const { return m_socket; }
     bool start(Mode mode, const QString &folder, QString *error);
+    /// Starts it without waiting: `done` is called once, when it has loaded the database or could not start (with the
+    /// reason). Until then the window's requests are held (`ev::Client::setHeld`). `start` and `stop` end the wait.
+    void begin(Mode mode, const QString &folder, std::function<void(const QString &error)> done);
     /// Stops the indexing process this window owns.
     void stop();
     /// Told of a drive or folder that could not be read, once the process runs.
@@ -60,6 +63,11 @@ public:
 
 private:
     void readErrors();
+    bool launch(Mode mode, const QString &folder, QString *error);
+    bool saidReady();
+    void look();
+    void finish(const QString &error);
+    std::function<void(const QString &)> m_done;
     QString m_socket;
     bool m_ready = false;
     QProcess m_process;

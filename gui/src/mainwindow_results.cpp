@@ -323,7 +323,7 @@ void MainWindow::onSelectionRestored(const ev::Ranges &ranges) {
 
 void MainWindow::onSearchProgress(quint64 done, quint64 total, int phase) {
     m_phase = phase;
-    if (!m_model->isSearching() || m_quietSearch) return;
+    if (!m_model->isSearching() || m_quietSearch || ev::Client::held()) return;
     // The service tells of a search after a quarter of a second. (With no list yet the window says so at once.)
     if (!m_resultsKey.isEmpty() && m_model->searchingFor() < SlowSearchMs) return;
     m_progress->show();
@@ -360,7 +360,7 @@ bool MainWindow::confirmCancelQuery() {
 }
 
 void MainWindow::cancelQuery() {
-    if (m_model->isSearching()) m_model->cancelSearch();
+    if (m_model->isSearching() && !ev::Client::held()) m_model->cancelSearch();
 }
 
 void MainWindow::runSearch() { runSearch(false); }
@@ -368,7 +368,7 @@ void MainWindow::runSearch() { runSearch(false); }
 void MainWindow::runSearch(bool keep) {
     m_debounce.stop();
     // Changing the search while a slow one runs asks first; "Wait" keeps the change and runs it afterwards.
-    if (m_model->isSearching() && m_model->searchingFor() > 1000 && !confirmCancelQuery()) {
+    if (m_model->isSearching() && m_model->searchingFor() > 1000 && !ev::Client::held() && !confirmCancelQuery()) {
         m_rerunAfter = true;
         return;
     }
@@ -378,6 +378,7 @@ void MainWindow::runSearch(bool keep) {
     if ((m_model->isSearching() && !m_keepSelection) || m_typed) keep = false;
     m_typed = false;
     m_searching = true;
+    if (ev::Client::held() && m_resultsKey.isEmpty()) setStatus(I18n::text("Loading..."));
     if (!keep) m_notSelected = 0;
     if (!keep) m_selectionComing = false;
     m_pickedLost = 0;
@@ -632,6 +633,12 @@ QMap<QChar, QString> MainWindow::statusValues(int row, const QString &formats) c
 }
 
 void MainWindow::updateSelectionStatus() {
+    // The database is still being loaded: there is no number of items yet.
+    if (ev::Client::held() && m_resultsKey.isEmpty()) {
+        setStatus(I18n::text("Loading..."));
+        updateWindowTitle();
+        return;
+    }
     const auto ranges = selectedRanges();
     qint64 selected = 0;
     for (const auto &range : ranges) selected += static_cast<qint64>(range.second) - range.first + 1;
@@ -1605,6 +1612,7 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
     const bool tabTarget = watched == m_tabs || watched == m_newTab || inTabRow();
     if (event->type() == QEvent::DragLeave && (searchTarget || tabTarget || (m_tabs && watched == m_tabs->parentWidget()))) {
         QToolTip::hideText();
+        m_dragSearch = QString();
         return false;
     }
     if ((event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove || event->type() == QEvent::Drop) && (searchTarget || tabTarget)) {
@@ -1621,7 +1629,12 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
             return true;
         }
         if (!drop->mimeData()->hasUrls()) return false;
-        const QString query = droppedPathSearch(drop->mimeData(), m_search->maxLength());
+        // Worked out when the files come in, not at each movement of the mouse: it asks the disk.
+        if (event->type() == QEvent::DragEnter || m_dragSearch.isNull()) {
+            m_dragSearch = droppedPathSearch(drop->mimeData(), m_search->maxLength());
+            if (m_dragSearch.isNull()) m_dragSearch = QLatin1String("");
+        }
+        const QString query = event->type() == QEvent::Drop ? std::exchange(m_dragSearch, QString()) : m_dragSearch;
         if (query.isEmpty() || !(drop->possibleActions() & Qt::CopyAction)) { drop->ignore(); return true; }
         enum class Target { Search, NewTab, Tab } target = Target::Search;
         int tab = -1;

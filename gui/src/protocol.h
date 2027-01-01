@@ -336,6 +336,11 @@ public:
     // connection's search, again and again until the answer comes. (One cancel is not enough: the service does not mind one
     // that comes before it has begun the search, which can be on its way.) An empty one asks nothing.
     void stopWhen(std::function<bool()> fn) { m_unwanted = std::move(fn); }
+    // While the program's own index process (Windows) loads the database nothing reaches it: what is asked meanwhile fails
+    // at once, or waits until it is there for a client that is patient (the worker threads').
+    static void setHeld(bool held);
+    static bool held();
+    void setPatient(bool patient) { m_patient = patient; }
     // Another name from now on: a cancel for the one before that comes late does nothing.
     void rename(quint64 name);
     // Adds files opened elsewhere (a path, how often, when last as a FILETIME) to this user's run history, over a
@@ -383,6 +388,7 @@ private:
     bool m_slow = false;  // the request under way reads files
     std::atomic<bool> m_hurry{false};
     std::function<bool()> m_waiting, m_unwanted;
+    bool m_patient = false;
     bool m_gaveUp = false;  // the last request was not answered in time or not wanted any more: it is not sent again
 };
 

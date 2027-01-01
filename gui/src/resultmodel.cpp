@@ -136,6 +136,7 @@ ResultModel::~ResultModel() {
     // The thread is waited for, and with it a search nobody will see the end of.
     if (m_searching || m_updating) cancelSearch();
     makeWay();
+    m_thread.requestInterruption();
     m_thread.quit();
     m_thread.wait();
 }

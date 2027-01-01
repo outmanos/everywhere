@@ -1,6 +1,7 @@
 // The window test, part 7: what a screen reader is told (#140). Every control that takes the keyboard has a name, in
 // the window, its sidebars, every Options page and the dialogs, and the result list reads name, folder and column. And each
 // name of Everything.ini that Import Everything Settings reads (#116).
+#include <QProgressBar>
 #include <QLocalSocket>
 #include <QLocalServer>
 #include <thread>
@@ -3633,4 +3634,56 @@ void section93(WindowTestContext &ctx) {
     for (const QString &one : std::as_const(without)) std::printf("  not ready for the keyboard: %s\n", qPrintable(one));
     ctx.check(without.isEmpty(), "every dialog opens with a control ready for the keyboard and a button that Enter presses");
     ctx.check(stays.isEmpty(), "and Esc closes every dialog");
+}
+
+// While the program's own index process loads the database, the window is there and says so, and can be used and closed.
+void section95(WindowTestContext &ctx) {
+    const auto until = [](const std::function<bool()> &done, int most) {
+        QElapsedTimer waited;
+        waited.start();
+        while (!done() && waited.elapsed() < most) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        return done();
+    };
+    ev::Client::setHeld(true);
+    {
+        auto window = std::make_unique<MainWindow>(ctx.socket, nullptr, true);
+        window->runSearch();
+        window->show();
+        QCoreApplication::processEvents();
+        ctx.check(window->statusText() == I18n::text("Loading..."), "a window whose database is being loaded shows at once and says Loading... where the number of items is");
+        bool asked = false, bar = false;
+        QTimer look;
+        QObject::connect(&look, &QTimer::timeout, &look, [&] {
+            bar |= window->progressBar()->isVisible();
+            if (QWidget *box = QApplication::activeModalWidget()) { asked = true; box->close(); }
+        });
+        look.start(20);
+        window->setQuery(QStringLiteral("nothing-is-called-this"));
+        window->runSearch();
+        until([] { return false; }, 1200);
+        window->setQuery(QStringLiteral("ext:toml"));
+        window->runSearch();
+        until([] { return false; }, 300);
+        ctx.check(!asked && !bar && window->statusText() == I18n::text("Loading..."), "typing meanwhile asks nothing, and it goes on saying so without a progress bar");
+        QString error;
+        QElapsedTimer quick;
+        quick.start();
+        quint64 entries = 0, version = 0;
+        const bool reached = ev::Client(ctx.socket).status(&entries, &version, &error);
+        ctx.check(!reached && !error.isEmpty() && quick.elapsed() < 200, "what the window asks itself meanwhile fails at once instead of keeping it");
+        ev::Client::setHeld(false);
+        ctx.check(until([&] { return !window->model()->isLoading() && window->model()->rowCount() > 0; }, 5000) && window->statusText() != I18n::text("Loading...") &&
+                      window->model()->row(0)->path.endsWith(".toml"),
+                  "once it is loaded the list of what was typed last is there");
+    }
+    ev::Client::setHeld(true);
+    auto closing = std::make_unique<MainWindow>(ctx.socket, nullptr, true);
+    closing->runSearch();
+    closing->show();
+    QCoreApplication::processEvents();
+    QElapsedTimer quick;
+    quick.start();
+    closing.reset();
+    ctx.check(quick.elapsed() < 500, "a window closed while the database is loaded goes at once");
+    ev::Client::setHeld(false);
 }

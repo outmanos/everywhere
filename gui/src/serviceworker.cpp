@@ -13,6 +13,7 @@ ServiceWorker::ServiceWorker(QString socketPath, const std::atomic<quint64> *lat
 void ServiceWorker::start() {
     m_client = std::make_unique<ev::Client>(m_socketPath);
     m_client->setName(name);
+    m_client->setPatient(true);
     m_waiting = m_client.get();
     // The window paints for each, so they are passed on 20 times a second at most, however many come.
     m_client->onProgress([this, last = QElapsedTimer(), before = -1](quint64 done, quint64 total, quint8 phase) mutable {

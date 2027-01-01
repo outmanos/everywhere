@@ -7,10 +7,13 @@
 #include <QFile>
 #include <QLibrary>
 #include <QSettings>
+#include <QTimer>
 #include <QUuid>
 #include <functional>
+#include <utility>
 
 #include "i18n.h"
+#include "protocol.h"
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -343,11 +346,14 @@ bool elevate(const QString &exe, const QStringList &arguments, bool hidden, QStr
 
 Backend::Backend() : m_socket(Prefix + QUuid::createUuid().toString(QUuid::WithoutBraces)) {
     QObject::connect(&m_process, &QProcess::readyReadStandardError, &m_process, [this] { readErrors(); });
+    QObject::connect(&m_process, &QProcess::readyReadStandardOutput, &m_process, [this] { look(); });
+    QObject::connect(&m_process, &QProcess::stateChanged, &m_process, [this] { look(); });
 }
 
 Backend::~Backend() { stop(); }
 
 void Backend::stop() {
+    if (std::exchange(m_done, {})) ev::Client::setHeld(false);
     if (m_process.state() == QProcess::NotRunning) return;
     m_process.closeWriteChannel();
     if (m_process.waitForFinished(500)) return;
@@ -366,7 +372,42 @@ void Backend::readErrors() {
     m_process.setReadChannel(QProcess::StandardOutput);
 }
 
-bool Backend::start(Mode mode, const QString &folder, QString *error) {
+void Backend::begin(Mode mode, const QString &folder, std::function<void(const QString &)> done) {
+    QString error;
+    const bool launched = launch(mode, folder, &error);
+    m_done = std::move(done);
+    ev::Client::setHeld(true);
+    // Not from in here: whoever called has more to set up.
+    if (!launched) QTimer::singleShot(0, &m_process, [this, error] { finish(error); });
+    else QTimer::singleShot(0, &m_process, [this] { look(); });
+}
+
+bool Backend::saidReady() {
+    while (m_process.canReadLine())
+        if (m_process.readLine().trimmed() == "ready") return true;
+    return false;
+}
+
+// However long a big database takes: the window can be used meanwhile.
+void Backend::look() {
+    if (!m_done) return;
+    if (saidReady()) {
+        m_ready = true;
+        finish(QString());
+    } else if (m_process.state() == QProcess::NotRunning) {
+        const QString details = QString::fromUtf8(m_process.readAllStandardError()).trimmed();
+        finish(details.isEmpty() ? m_process.errorString() : details);
+    }
+}
+
+void Backend::finish(const QString &error) {
+    const auto done = std::exchange(m_done, {});
+    if (!done) return;
+    ev::Client::setHeld(false);
+    done(error);
+}
+
+bool Backend::launch(Mode mode, const QString &folder, QString *error) {
     stop();
     m_ready = false;
     const QString exe = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("everywhered.exe"));
@@ -385,6 +426,11 @@ bool Backend::start(Mode mode, const QString &folder, QString *error) {
     }
     if (!folder.isEmpty()) arguments << QDir::toNativeSeparators(folder);
     m_process.start(exe, arguments);
+    return true;
+}
+
+bool Backend::start(Mode mode, const QString &folder, QString *error) {
+    if (!launch(mode, folder, error)) return false;
     if (m_process.waitForStarted(3000)) {
         // Wait for its "ready" line. A note on its error output (a resumed index, the drives kept) comes before it and
         // wakes the wait too, so the wait goes on until "ready", the process ends, or 15 s have passed (asking the
@@ -392,12 +438,10 @@ bool Backend::start(Mode mode, const QString &folder, QString *error) {
         QElapsedTimer waited;
         waited.start();
         while (m_process.state() == QProcess::Running && waited.elapsed() < 15000) {
-            while (m_process.canReadLine())
-                if (m_process.readLine().trimmed() == "ready") return m_ready = true;
+            if (saidReady()) return m_ready = true;
             m_process.waitForReadyRead(static_cast<int>(qMax<qint64>(1, 15000 - waited.elapsed())));
         }
-        while (m_process.canReadLine())
-            if (m_process.readLine().trimmed() == "ready") return m_ready = true;
+        if (saidReady()) return m_ready = true;
     }
     const QString details = QString::fromUtf8(m_process.readAllStandardError()).trimmed();
     *error = details.isEmpty() ? m_process.errorString() : details;

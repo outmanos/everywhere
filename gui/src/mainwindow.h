@@ -747,6 +747,7 @@ private:
     int m_previewTries = 0;
     ResultColors::Matcher m_noPreview;  // the files whose preview does not read them
     QString m_socketPath;
+    QString m_dragSearch;  // the search for the files being dragged over the window; null when there are none
     Options m_options;
     QFont m_baseFont;
     QTabBar *m_tabs = nullptr;

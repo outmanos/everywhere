@@ -761,8 +761,12 @@ int main(int argc, char **argv) {
         standalone = std::make_unique<WindowsStandalone::Backend>();
         indexedFolder = AppSettings().value(QStringLiteral("windows/indexedFolder")).toString();
         socket = standalone->socket();
-        standalone->start(indexingMode, indexedFolder, &standaloneError);
+        // A picture waits for the index; the window shows at once and says "Loading..." until it is there.
+        if (testing) standalone->start(indexingMode, indexedFolder, &standaloneError);
     }
+    std::function<void(const QString &)> indexLoaded;
+    if (standalone && !testing)
+        standalone->begin(indexingMode, indexedFolder, [&indexLoaded](const QString &error) { if (indexLoaded) indexLoaded(error); });
     MainWindow window(socket);
 #ifdef Q_OS_WIN
     if (standalone) standalone->unread = [&window](const QString &what) { window.showMessage(what); };
@@ -802,7 +806,6 @@ int main(int argc, char **argv) {
     // or in a window test, which starts its own.
     Plugins::Manager plugins;
     plugins.setSocket(socket);
-    if (!testing) plugins.apply(window.options().pluginsEnabled, window.options().pluginsOn);
 #endif
     // Options > General: a newer release is said in the status line, once, when there is one.
     if (!testing && window.options().checkUpdates)
@@ -929,6 +932,13 @@ int main(int argc, char **argv) {
                     QMessageBox::warning(&window, I18n::text("Everywhere Index"), restartError);
             }
         });
+        // Plug-ins ask the index as soon as they start, so they start when it is there.
+        indexLoaded = [&](const QString &error) {
+#ifdef Q_OS_WIN
+            plugins.apply(window.options().pluginsEnabled, window.options().pluginsOn);
+#endif
+            if (!error.isEmpty()) QMessageBox::warning(&window, I18n::text("Everywhere Index"), error);
+        };
         QTimer::singleShot(0, &window, [&] {
             if (!standaloneError.isEmpty())
                 QMessageBox::warning(&window, I18n::text("Everywhere Index"), standaloneError);
