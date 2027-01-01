@@ -640,5 +640,7 @@ bool SingleInstance::forward(const QString &name, const CommandLine &request) {
     socket.connectToServer(address(name));
     if (!socket.waitForConnected(500)) return false;
     socket.write(request.toBytes());
-    return socket.waitForBytesWritten(2000);
+    // There is nothing to wait for when the window was quicker, and has read it and closed the connection already: that is
+    // no window that did not answer, which would open a second one.
+    return socket.waitForBytesWritten(2000) || socket.bytesToWrite() == 0;
 }

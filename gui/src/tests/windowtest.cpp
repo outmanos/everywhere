@@ -1234,6 +1234,25 @@ int windowTest(const QString &socket) {
         check(received && got.search == QStringLiteral("ext:rs"), "a request reaches the running instance");
     }
     check(!SingleInstance::forward(QStringLiteral("everywhere-gui-nobody-home"), request), "no instance: nothing to hand it to");
+    {
+        // However quickly the window takes them and closes the connection, each one counts as taken.
+        SingleInstance server;
+        const QString name = QStringLiteral("everywhere-gui-quick-%1").arg(QCoreApplication::applicationPid());
+        int taken = 0;
+        QObject::connect(&server, &SingleInstance::received, &server, [&](const CommandLine &) { ++taken; });
+        const bool listens = server.listen(name);
+        std::atomic<int> handed{0};
+        std::unique_ptr<QThread> sender(QThread::create([&] {
+            for (int i = 0; i < 300; ++i) handed += SingleInstance::forward(name, request);
+        }));
+        QElapsedTimer since;
+        since.start();
+        sender->start();
+        while ((!sender->isFinished() || taken < handed) && since.elapsed() < 20000) QApplication::processEvents(QEventLoop::AllEvents, 5);
+        sender->wait();
+        if (taken != 300 || handed != 300) std::printf("  taken %d, handed over %d\n", taken, handed.load());
+        check(listens && taken == 300 && handed == 300, "and each of many requests in a row is taken by the running instance");
+    }
 
     // Filters are the user's to define.
     Options filtered;
