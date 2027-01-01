@@ -7221,6 +7221,38 @@ f: network
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Files made one after the other come in a batch each: what waits goes in together, as one version of the
+    /// index (each can cost a copy of it), and a full buffer among them is still seen.
+    #[cfg(windows)]
+    #[test]
+    fn batches_that_wait_go_in_together() {
+        let (state, root) = watched_folder("together");
+        state.rescan();
+        wait_for_scan(&state);
+        let follow = |told: Vec<Vec<(u32, PathBuf)>>| {
+            let (sender, batches) = std::sync::mpsc::channel();
+            let waiting = told.iter().map(Vec::len).sum::<usize>().into();
+            told.into_iter().for_each(|batch| sender.send(Ok(batch)).unwrap());
+            drop(sender);
+            crate::windows_watch::follow_batches(&state, &root, true, &batches, &waiting);
+            assert_eq!(waiting.into_inner(), 0);
+        };
+        let made = |i: usize| {
+            let path = root.join(format!("waiting-{i:03}.txt"));
+            std::fs::write(&path, b"x").unwrap();
+            vec![(everywhere_sys::ADDED, path)]
+        };
+        let before = state.current.read().unwrap().version;
+        follow((0..200).map(made).collect());
+        let current = Arc::clone(&state.current.read().unwrap());
+        let found = current.index.as_ref().unwrap().search("waiting-", Default::default()).len();
+        assert_eq!((found, current.version - before), (200, 1));
+        follow(vec![made(200), Vec::new(), made(201)]);
+        wait_for_scan(&state);
+        assert!(state.current.read().unwrap().scan > current.scan);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A change buffer that was full all the same: with Rescan on full buffer the tree is read again, without it the
     /// backend only says so.
     #[cfg(windows)]

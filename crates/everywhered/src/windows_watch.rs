@@ -140,16 +140,33 @@ pub(crate) fn follow_batches(
     // batches.
     let mut removed: Vec<(std::time::Instant, PathBuf)> = Vec::new();
     let mut lost = Lost::default();
+    // What ended the gathering of a batch: it comes next.
+    let mut next: Option<Batch> = None;
     loop {
         if lost.due(std::time::Instant::now()) {
             state.rescan();
         }
-        let batch = match batches.recv_timeout(Duration::from_secs(1)) {
+        let mut batch = match next.take().map_or_else(|| batches.recv_timeout(Duration::from_secs(1)), Ok) {
             Ok(batch) => batch,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
         };
-        if let Ok(changes) = &batch {
+        // All that came meanwhile goes in at once: the system reports files made one after the other in batches of one or
+        // two, and each batch costs a copy of the index while something searches.
+        if let Ok(changes) = &mut batch
+            && !changes.is_empty()
+        {
+            // No more than that at once: in a flood it would never end.
+            while changes.len() < MOST_WAITING {
+                match batches.try_recv() {
+                    Err(_) => break,
+                    Ok(Ok(more)) if !more.is_empty() => changes.extend(more),
+                    Ok(other) => {
+                        next = Some(other);
+                        break;
+                    }
+                }
+            }
             waiting.fetch_sub(changes.len(), Ordering::Relaxed);
         }
         match batch {
