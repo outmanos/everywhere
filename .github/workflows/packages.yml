@@ -118,6 +118,11 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/arch-out"
           cp /home/builder/pkg/out/*.pkg.tar.zst /home/builder/pkg/PKGBUILD /home/builder/pkg/.SRCINFO \
              /home/builder/pkg/everywhere.install "$GITHUB_WORKSPACE/arch-out/"
+          # The one a release gives, which installs the package made here.
+          mkdir "$GITHUB_WORKSPACE/arch-out/release"
+          bash packaging/arch/release-pkgbuild.sh "$EVERYWHERE_VERSION" \
+            "$GITHUB_WORKSPACE/arch-out/everywhere-$EVERYWHERE_VERSION-1-x86_64.pkg.tar.zst" > "$GITHUB_WORKSPACE/arch-out/release/PKGBUILD"
+          cat "$GITHUB_WORKSPACE/arch-out/release/PKGBUILD"
       - uses: actions/upload-artifact@v4
         with:
           name: arch-package
@@ -141,6 +146,29 @@ jobs:
           systemd-sysusers
           getent passwd everywhere
           es -version
+
+  # As the command in the README does it, except that the package is not downloaded from a release: there is none yet.
+  arch-pkgbuild:
+    name: Install by the release's PKGBUILD
+    needs: arch
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: arch-package
+      - run: |
+          pacman -Syu --noconfirm
+          useradd -m builder
+          echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
+          cp release/PKGBUILD /home/builder/
+          cp everywhere-[0-9]*.pkg.tar.zst /home/builder/
+          chown builder: /home/builder/*
+          su builder -c 'cd ~ && PKGDEST=$(mktemp -d) makepkg -si --noconfirm'
+          test -f /usr/lib/systemd/system/everywhere.service
+          test -f /etc/everywhere/everywhered.conf
+          es -version
+          pacman -Qkk everywhere
 
   deb-rpm:
     name: Debian and RPM packages
@@ -278,7 +306,7 @@ jobs:
   release:
     name: Publish the release
     if: startsWith(github.ref, 'refs/tags/v') && github.repository == 'outmanos/everywhere'
-    needs: [linux, arch, arch-install, deb-rpm, deb-install, rpm-install, windows]
+    needs: [linux, arch, arch-install, arch-pkgbuild, deb-rpm, deb-install, rpm-install, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -292,7 +320,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           mkdir files
-          find artifacts -type f \( -name '*.pkg.tar.zst' -o -name '*.deb' -o -name '*.rpm' -o -name '*-linux-x86_64.tar.gz' -o -name '*.exe' \) ! -name 'everywhere-debug-*' -exec cp -t files {} +
+          find artifacts -type f \( -name '*.pkg.tar.zst' -o -name '*.deb' -o -name '*.rpm' -o -name '*-linux-x86_64.tar.gz' -o -name '*.exe' -o -path '*/release/PKGBUILD' \) ! -name 'everywhere-debug-*' -exec cp -t files {} +
           ls -la files
-          [ "$(ls files | wc -l)" -eq 5 ] || { echo "five packages were expected"; exit 1; }
+          [ "$(ls files | wc -l)" -eq 6 ] || { echo "five packages and the PKGBUILD were expected"; exit 1; }
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "Everywhere ${GITHUB_REF_NAME#v}" --generate-notes files/*
