@@ -565,6 +565,9 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
     // Everything's filters: each one narrows the search to a kind of file.
     m_filter = new QComboBox;
     m_filter->setProperty("searchBox", true);  // as tall as the box it stands beside
+    // As wide as the names of the filters need, also of those made later, up to what Everything gives them.
+    m_filter->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    m_filter->setMaximumWidth(FilterBoxWidth);
 #ifdef Q_OS_WIN
     // The list of a combo box is a separate popup and uses the application style; the native Windows
     // style's one is the old square list. The whole filter dropdown uses Qt's Windows 11 style for its

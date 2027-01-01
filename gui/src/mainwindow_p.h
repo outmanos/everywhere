@@ -38,6 +38,7 @@ QString typedDuplicateProperty(const QString &search);
 bool validDuplicateProperty(const QString &property);
 
 constexpr int RowHeight = 22;
+constexpr int FilterBoxWidth = 150;  // at most
 
 // The search box takes one line: lines pasted or dropped there become one search, for any of them or for all.
 class PastedLines : public QValidator {

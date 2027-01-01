@@ -3693,5 +3693,22 @@ void section95(WindowTestContext &ctx) {
     for (QWidget *top : QApplication::topLevelWidgets())
         if (auto *window = qobject_cast<MainWindow *>(top); window && !before.contains(top)) made = window;
     ctx.check(made && made->model()->isSearching(), "a new window asks for its list as it opens");
+    // The filter box has room for the names, also of a filter made while the window is open, up to a limit.
+    if (made) {
+        const auto widthWith = [&](const QString &name) {
+            Options o = made->options();
+            Filter filter = o.filters.first();
+            filter.name = name;
+            o.filters.append(filter);
+            made->applyOptions(o);
+            made->setFilter(made->filterCount() - 1);
+            until([] { return false; }, 50);
+            return made->filterBox()->width();
+        };
+        const int before = made->filterBox()->width(), fits = widthWith(QStringLiteral("Media (Visual)")), most = widthWith(QString(120, QLatin1Char('m')));
+        std::printf("  filter box: %d, %d with a longer name, %d at most\n", before, fits, most);
+        ctx.check(before <= fits && fits >= qMin(150, made->filterBox()->fontMetrics().horizontalAdvance(QStringLiteral("Media (Visual)")) + 20) && most == 150 && made->searchBox()->width() > most,
+                  "the filter box is as wide as the names of the filters, up to a limit");
+    }
     delete made;
 }
