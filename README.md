@@ -27,18 +27,21 @@ Download the latest version from the [releases page](https://github.com/outmanos
 
 ### Arch-based systems
 
-Install the `.pkg.tar.zst` file and start the service:
+On Arch, CachyOS and Manjaro, this installs the latest release as a package:
 
 ```bash
-sudo pacman -U ./everywhere-*.pkg.tar.zst
+cd "$(mktemp -d)" && curl -fsSLO https://github.com/outmanos/everywhere/releases/latest/download/PKGBUILD && makepkg -si
+```
+
+Then start the service:
+
+```bash
 sudo systemctl enable --now everywhere
 ```
 
-**Prefer to build it yourself?** This is optional. Paste this into a terminal. It automates downloading the code, building a package, installing it with `pacman` and starting the service:
+**To update:** run the first command again, then `sudo systemctl restart everywhere`.
 
-```bash
-git clone https://github.com/outmanos/everywhere.git && cd everywhere/packaging/arch && makepkg -si -p PKGBUILD-git && sudo systemctl enable --now everywhere
-```
+**Prefer to build it yourself?** See [Arch package](DEVELOPMENT.md#arch-package).
 
 **Why isn't it on the AUR?** It's meant to be, but the AUR [isn't accepting new accounts right now](https://aur.archlinux.org/register) after a wave of malicious packages, so new developers can't publish there.
 

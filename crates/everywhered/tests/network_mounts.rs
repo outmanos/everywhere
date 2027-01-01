@@ -94,7 +94,8 @@ fn entry(index: &Index, at: &StandIn, path: &str) -> u32 {
 fn a_mount_is_read_as_it_shows_itself_or_as_one_accounts() {
     let Some(at) = StandIn::mount("read") else { return };
     let mut reader = at.reader();
-    let Reading::Done(index, unread) = at.read(&mut reader, Owner::Shown) else { panic!() };
+    let found = at.read(&mut reader, Owner::Shown);
+    let Reading::Done(index, unread) = found else { panic!("{found:?}") };
     assert_eq!((index.len(), unread), (34, 0));
     let inside = entry(&index, &at, "private/inside.txt");
     assert_eq!((index.size(inside), index.perm(inside).uid), (5, 4242));
