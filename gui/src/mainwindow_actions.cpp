@@ -448,6 +448,7 @@ void MainWindow::takeRequest(const CommandLine &received) {
             QString why;
             if (!other->applyCommandLine(r, &why)) other->showMessage(why);
         }
+        if (!other->model()->isSearching()) other->runSearch();
         other->bringToFront(received.activation);
         return;
     }
@@ -757,7 +758,8 @@ void MainWindow::resizePreset(int preset) {
     }
 }
 
-void MainWindow::newWindow() { createWindow(); }
+// The list is asked for at once: the look at what changed, which would ask too, comes only a second later.
+void MainWindow::newWindow() { createWindow()->runSearch(); }
 
 MainWindow *MainWindow::createWindow(bool shown) {
     // One program, one process: the new window shares this one's service connection and settings.

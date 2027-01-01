@@ -3686,4 +3686,12 @@ void section95(WindowTestContext &ctx) {
     closing.reset();
     ctx.check(quick.elapsed() < 500, "a window closed while the database is loaded goes at once");
     ev::Client::setHeld(false);
+    // A new window asks for its list itself; the next look at what changed is a second away.
+    const QWidgetList before = QApplication::topLevelWidgets();
+    ctx.window.newWindow();
+    MainWindow *made = nullptr;
+    for (QWidget *top : QApplication::topLevelWidgets())
+        if (auto *window = qobject_cast<MainWindow *>(top); window && !before.contains(top)) made = window;
+    ctx.check(made && made->model()->isSearching(), "a new window asks for its list as it opens");
+    delete made;
 }

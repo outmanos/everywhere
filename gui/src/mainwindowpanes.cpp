@@ -843,6 +843,7 @@ void MainWindow::newWindowWithLayout() {
     }
     MainWindow *window = createWindow();
     if (rows.size() > 1 || (rows.size() == 1 && rows.first() > 1)) window->buildLayout(rows, columnSizes, rowSizes);
+    window->runSearch();
 }
 
 void MainWindow::buildLayout(const QList<int> &rows, const QList<int> &columnSizes, const QList<QList<int>> &rowSizes) {
