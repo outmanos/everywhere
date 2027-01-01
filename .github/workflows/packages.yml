@@ -227,7 +227,7 @@ jobs:
           es -version
 
   windows:
-    name: Windows installer (alpha)
+    name: Windows installer (beta)
     runs-on: windows-latest
     defaults:
       run:

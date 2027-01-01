@@ -686,6 +686,9 @@ private:
     void freeMenuLetters();
     QList<QPointer<QAction>> m_translatedActions;
     QAction *m_searchHistoryArrow = nullptr;
+    QWidget *m_historyArrowButton = nullptr;
+    QElapsedTimer m_historyHidden;      // since the history's list closed
+    bool m_historyArrowCloses = false;  // the press on the arrow closed the list, so its click does not open it again
     void applyShortcuts(const QMap<QString, QString> &changed);
     QStringListModel *m_historyModel;
     QCompleter *m_completer = nullptr;

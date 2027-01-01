@@ -11,7 +11,7 @@ Where Everywhere is heading. This is a direction, not a promise: items move as p
 
 - Read an `Everything.db` directly, so an Everything user can move over without exporting a file list first.
 - Have the drafted translations checked by fluent speakers. Every language can be chosen in Options.
-- Validate installer modes, UAC, and cross-user ACL isolation on native Windows. Add fast NTFS and USN journal indexing with caller-specific permission checks.
+- Test every installer mode on more Windows computers, also with several accounts on one computer.
 - Package managers: the AUR once it takes new accounts again, and winget on Windows, so that updates come with the rest of the system. Until then the packages are on the releases page. Flathub and Snap are not planned: their sandbox does not let the service read the drives.
 - Make searches inside files faster. `ripgrep` is still well ahead there (see the [methodology](https://everywhere.outmanos.com/benchmarks.html)).
 - Content search extras: full-context highlighting, paging past the excerpt limits and previews of remote files.

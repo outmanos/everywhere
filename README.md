@@ -17,7 +17,7 @@ Everywhere keeps an index of every local file system and answers searches as you
 >
 >Nearly all of Everything's features that make sense to have on Linux are present. This [Parity page](https://github.com/outmanos/everywhere/wiki/Parity) in the wiki lists what is done and what isn't.
 >
->There is a Windows version, but it is in alpha (see [Status](#status)). Please read the [Disclaimer](#disclaimer).
+>There is a Windows version, but it is in beta (see [Status](#status)). Please read the [Disclaimer](#disclaimer).
 >
 > For extended documentation, please check the [wiki](https://github.com/outmanos/everywhere/wiki). Future dev plans are in the [roadmap](ROADMAP.md).
 
@@ -53,7 +53,7 @@ There's a `.deb`, an `.rpm` and a tarball. You can also [build from source](DEVE
 
 Download the installer from the [releases page](https://github.com/outmanos/everywhere/releases).
 
-The installer asks how you want to index your files. The recommended way is the **Everywhere Service**, which starts with Windows while the app runs as your normal user. Like Everything's service, it lists file names from the whole computer, including folders your account can't open. [More about the Windows options](https://github.com/outmanos/everywhere/wiki/Installing#windows-alpha)
+The installer asks how you want to index your files. The recommended way is the **Everywhere Service**, which starts with Windows while the app runs as your normal user. Like Everything's service, it lists file names from the whole computer, including folders your account can't open. [More about the Windows options](https://github.com/outmanos/everywhere/wiki/Installing#windows-beta)
 
 ## Use
 
@@ -68,6 +68,18 @@ es -json 'size:>100mb'                      # files over 100 MB, as JSON
 
 Searches work the same way they do in Everything, so [Everything's search syntax guide](https://www.voidtools.com/support/everything/searching/) applies here too. Run `es --help` to see all the options.
 
+## How it works
+
+Everywhere reads the names, sizes and dates of your files once, keeps them in memory and answers every search from there. After that it only follows what changes.
+
+**Reading.** The Linux kernel lists folders the same way on every file system, but going through millions of them one by one is slow. So Everywhere reads the file tables of **ext2/3/4, btrfs, XFS, NTFS, FAT and exFAT** straight from the drive, without writing to it. On any other local file system, such as ZFS or F2FS, it goes through the folders instead: the first index takes longer, and searching is just as fast.
+
+**Following changes.** The kernel reports what is created, renamed or deleted (`fanotify`), so there's no nightly scan. File systems that can't report everything, such as ZFS, are also read again every few minutes.
+
+**Permissions.** On Linux, one service keeps the index for everyone on the computer, and each account only sees the names it's allowed to list.
+
+The wiki has the [details and limits for each file system](https://github.com/outmanos/everywhere/wiki/File-systems).
+
 ## Coming from Everything?
 
 Your habits will mostly carry over: the search language, `es` switches, keyboard shortcuts and command line options follow Everything's.
@@ -79,7 +91,7 @@ You can bring your setup too: **File → Import Everything Settings** reads your
 ## Status
 
 - **Linux** is the main platform and gets tested day to day. The app is mostly tested on KDE Plasma (Wayland), so it may look or behave differently on other desktops.
-- **Windows** is in alpha. The installer modes still need to be tested on real Windows, and reading NTFS directly is planned.
+- **Windows** is in beta. It reads NTFS drives directly and follows their change journal, when installed with the service or run as an administrator. Otherwise it goes through the folders your account can open.
 - **Matching Everything:** the [Parity page](https://github.com/outmanos/everywhere/wiki/Parity) tracks every feature. Something only counts as done once a test or a person has checked it, and it works on Linux.
 - **Still missing:** reading `Everything.db` directly, and translations checked by fluent speakers. See the [roadmap](ROADMAP.md) for what's planned.
 

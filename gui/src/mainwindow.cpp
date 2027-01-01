@@ -569,7 +569,9 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
     // history, as in E0 (Everything).
     m_searchHistoryArrow = m_search->addAction(QIcon(), QLineEdit::TrailingPosition);
 
-    connect(m_searchHistoryArrow, &QAction::triggered, this, [this] { showSearchHistory(true); });
+    connect(m_searchHistoryArrow, &QAction::triggered, this, [this] {
+        if (!std::exchange(m_historyArrowCloses, false)) showSearchHistory(true);
+    });
     m_searchIcon = m_search->addAction(QIcon(), QLineEdit::TrailingPosition);
     m_searchIcon->setToolTip(QStringLiteral("Search"));
     connect(m_search, &QLineEdit::textChanged, this, [this] { updateSearchIcon(); });
@@ -592,6 +594,10 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
     m_search->setCompleter(m_options.historySuggestionsAlways || !m_options.searchAsYouType ? m_completer : nullptr);
     refreshHistoryModel();
     for (QToolButton *button : m_search->findChildren<QToolButton *>()) {
+        if (button->defaultAction() == m_searchHistoryArrow) {
+            m_historyArrowButton = button;
+            button->installEventFilter(this);
+        }
         if (button->defaultAction() == m_searchIcon)
             Tooltips::set(button, m_searchIcon->toolTip(), QStringLiteral("search/icon"), 10069);
     }

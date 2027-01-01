@@ -1763,6 +1763,12 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
         m_search->redo();
         return true;
     }
+    // A press beside the open list closes it, and then reaches what is under the mouse: on the arrow that is all it does.
+    if (m_completer && watched == m_completer->popup() && event->type() == QEvent::Hide) m_historyHidden.start();
+    if (watched == m_historyArrowButton && m_historyArrowButton && (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick)) {
+        m_historyArrowCloses = m_historyHidden.isValid() && m_historyHidden.elapsed() < 100;
+        m_historyHidden.invalidate();
+    }
     // The drop-down lent to Search Suggestions goes back when it closes.
     if (m_completer && watched == m_completer->popup() && event->type() == QEvent::Hide && !m_options.historySuggestionsAlways && m_options.searchAsYouType)
         QTimer::singleShot(0, this, [this] { if (!m_options.historySuggestionsAlways && m_options.searchAsYouType) m_search->setCompleter(nullptr); });

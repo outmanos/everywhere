@@ -578,6 +578,7 @@ void MainWindow::showSearchHistory(bool all) {
         QMenu empty(this);
         QAction *note = empty.addAction(m_options.historyEnabled ? I18n::text("No searches yet") : I18n::text("Search history is off. Turn it on in Options > History."));
         note->setEnabled(false);
+        connect(&empty, &QMenu::aboutToHide, this, [this] { m_historyHidden.start(); });
         empty.exec(m_search->mapToGlobal(QPoint(m_search->width() - empty.sizeHint().width(), m_search->height())));
         return;
     }

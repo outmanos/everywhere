@@ -1375,6 +1375,25 @@ void section13(WindowTestContext &ctx) {
             check(popup && popup->isVisible() && popup->currentIndex().row() == 0 && view->currentIndex() == resultBefore && box->hasFocus(),
                   "and Down goes to the list's first search, not to the results");
         }
+        // A press on the arrow while the list is open closes it first, and the click does not open it again; the next does.
+        {
+            QToolButton *button = nullptr;
+            for (QToolButton *b : box->findChildren<QToolButton *>())
+                if (b->defaultAction() == window.searchHistoryArrow()) button = b;
+            const auto click = [&] {
+                const QPointF at = button->rect().center();
+                QMouseEvent press(QEvent::MouseButtonPress, at, button->mapToGlobal(at), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                QCoreApplication::sendEvent(button, &press);
+                QMouseEvent release(QEvent::MouseButtonRelease, at, button->mapToGlobal(at), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                QCoreApplication::sendEvent(button, &release);
+                QCoreApplication::processEvents();
+            };
+            if (popup) popup->hide();
+            if (button) click();
+            const bool closed = popup && !popup->isVisible();
+            if (button) click();
+            check(button && closed && popup->isVisible(), "a click on the history arrow closes the open list, and the next one opens it");
+        }
         if (popup) popup->hide();
         settle([&] { window.setQuery(QString()); });
     }
