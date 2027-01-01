@@ -54,9 +54,9 @@ function Invoke-Switch([string]$switch) {
 
 $quoted = "`"$program`""
 $parts = [ordered]@{
-    'folder-context-menu'   = @{ what = 'the folder context menu'; on = { (Get-Default "$machine\Classes\Folder\shell\Everywhere\command") -eq "$quoted -path `"%1`"" -and
-            (Get-Default "$machine\Classes\Directory\Background\shell\Everywhere\command") -eq "$quoted -path `"%V`"" };
-        off = { -not (Test-Path "$machine\Classes\Folder\shell\Everywhere") -and -not (Test-Path "$machine\Classes\Directory\Background\shell\Everywhere") } }
+    'folder-context-menu'   = @{ what = 'the folder context menu'; on = { (Get-Default "$machine\Classes\Folder\shell\Search Everywhere...\command") -eq "$quoted -path `"%1`"" -and
+            (Get-Default "$machine\Classes\Directory\Background\shell\Search Everywhere...\command") -eq "$quoted -path `"%V`"" };
+        off = { -not (Test-Path "$machine\Classes\Folder\shell\Search Everywhere...") -and -not (Test-Path "$machine\Classes\Directory\Background\shell\Search Everywhere...") } }
     'url-protocol'          = @{ what = 'the es: URL protocol'; on = { (Get-Default "$machine\Classes\es\shell\open\command") -eq "$quoted -url `"%1`"" };
         off = { -not (Test-Path "$machine\Classes\es") } }
     'efu-association'       = @{ what = 'the .efu file association'; on = { (Get-Default "$machine\Classes\.efu") -eq 'Everywhere.FileList' -and

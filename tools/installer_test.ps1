@@ -178,7 +178,7 @@ try {
     Check ($first -eq [byte][char]'#' -and $kept) 'the backend''s config file has no byte order mark after it, and its other lines are as they were'
     $run = (Get-ItemProperty "$testKey\Run" -Name Everywhere -ErrorAction SilentlyContinue).Everywhere
     Check ($run -and $run.Contains("$app\everywhere.exe")) 'the installer option "Start on system startup" adds Everywhere to the user''s startup'
-    Check (Test-Path "$testKey\Classes\Folder\shell\Everywhere") 'the installer option "Show folder context menu item" adds the folder menu item'
+    Check (Test-Path "$testKey\Classes\Folder\shell\Search Everywhere...") 'the installer option "Show folder context menu item" adds the folder menu item'
     Check ($null -ne (Get-ItemProperty "$testKey\Classes\es" -ErrorAction SilentlyContinue).'URL Protocol') 'the installer option "es: URL Protocol" registers the es: protocol'
     Check (Test-Path "$testKey\Classes\.efu") 'the installer option "EFU file association" associates .efu files'
     $ini = Join-Path $appData 'Everywhere\Everywhere.ini'
@@ -288,7 +288,7 @@ try {
     $gone = Wait-Until { -not (Test-Path $userKey) -and -not (Test-Path "$app\everywhere.exe") -and -not (Test-Path "$app\indexing-mode") -and
         -not (Test-Path "$userPrograms\Everywhere.lnk") -and -not (Test-Path "$userDesktop\Everywhere.lnk") } 60
     Check $gone 'the uninstaller removes the program, its shortcuts and its registration'
-    $left = @("$testKey\Classes\Folder\shell\Everywhere", "$testKey\Classes\es", "$testKey\Classes\.efu") | Where-Object { Test-Path $_ }
+    $left = @("$testKey\Classes\Folder\shell\Search Everywhere...", "$testKey\Classes\es", "$testKey\Classes\.efu") | Where-Object { Test-Path $_ }
     if (Get-ItemProperty "$testKey\Run" -Name Everywhere -ErrorAction SilentlyContinue) { $left += 'Run' }
     if ($left) { Note "left after uninstalling: $($left -join ', ')" }
     Check (-not $left) 'the uninstaller takes out the startup entry, folder menu item, es: protocol and .efu association it added'

@@ -41,6 +41,8 @@ struct CommandLine {
     // and the request a parser that read them holds.
     static QList<QCommandLineOption> options();
     static CommandLine fromParser(const QCommandLineParser &parser);
+    // The search for what is in any of these folders ("" for none).
+    static QString searchIn(QStringList folders);
 
     QByteArray toBytes() const;
     static bool fromBytes(const QByteArray &bytes, CommandLine *out);

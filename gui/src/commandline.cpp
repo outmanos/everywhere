@@ -159,6 +159,13 @@ QList<QCommandLineOption> CommandLine::options() {
     return out;
 }
 
+QString CommandLine::searchIn(QStringList folders) {
+    for (QString &folder : folders) folder = QStringLiteral("path:\"") + folder.remove(QLatin1Char('"')) + QLatin1Char('"');
+    const QString any = folders.join(QLatin1Char('|'));
+    // In a group: what is typed after it is for all of them.
+    return folders.size() > 1 ? QLatin1Char('<') + any + QLatin1Char('>') : any;
+}
+
 CommandLine CommandLine::fromParser(const QCommandLineParser &parser) {
     auto how = [&parser](const char *on, const char *off) {
         return parser.isSet(QString::fromLatin1(off)) ? 2 : (parser.isSet(QString::fromLatin1(on)) ? 1 : 0);
@@ -227,7 +234,18 @@ CommandLine CommandLine::fromParser(const QCommandLineParser &parser) {
             const QString full = absolute(filename);
             set(QStringLiteral("path:") + quoted(QFileInfo(full).isDir() ? full + QLatin1Char('/') : full));
         } else if (isSet("path")) {
-            set(QStringLiteral("path:") + quoted(absolute(value("path"))));
+            QStringList folders = {value("path")};
+#ifdef Q_OS_WIN
+            // The folder menu's "C:\" comes as C:", the backslash taken as the quote's.
+            if (folders[0].endsWith(QLatin1Char('"'))) folders[0].replace(folders[0].size() - 1, 1, QLatin1Char('\\'));
+            // A place that is no folder: what it holds, or else everything.
+            const bool place = folders[0].startsWith(QLatin1String("::{"));
+            if (place) folders = ShellIntegration::foldersOf(folders[0]);
+#else
+            const bool place = false;
+#endif
+            if (!place) folders[0] = absolute(folders[0]);
+            set(searchIn(folders));
         } else if (isSet("parent-path")) {
             set(QStringLiteral("path:") + quoted(QFileInfo(absolute(value("parent-path"))).absolutePath()));
         } else if (isSet("parent")) {

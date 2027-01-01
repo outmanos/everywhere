@@ -25,11 +25,11 @@
 namespace ShellIntegration {
 namespace {
 
-// Folder is folders and drives. Everything's item is there as well: Explorer shows what is there by name, so the two are
-// next to each other, without a place asked for.
-constexpr const char *FolderMenuKeys[] = {"Folder\\shell\\Everywhere", "Directory\\Background\\shell\\Everywhere"};
+// Folder is folders, drives and places such as the Recycle Bin. Everything's item is there as well, and its key is named
+// by its text: Explorer orders what is there by the key's name, so the two are next to each other.
+constexpr const char *FolderMenuKeys[] = {"Folder\\shell\\Search Everywhere...", "Directory\\Background\\shell\\Search Everywhere..."};
 // Where it was until 1.0.0.
-constexpr const char *OldFolderMenuKeys[] = {"Directory\\shell\\Everywhere", "Drive\\shell\\Everywhere"};
+constexpr const char *OldFolderMenuKeys[] = {"Directory\\shell\\Everywhere", "Directory\\Background\\shell\\Everywhere", "Drive\\shell\\Everywhere"};
 constexpr const char *FileListClass = "Everywhere.FileList";
 
 #ifdef Q_OS_WIN
@@ -171,6 +171,41 @@ QString searchFromUrl(const QString &url) {
 }
 
 #ifdef Q_OS_WIN
+QStringList foldersOf(const QString &place) {
+    // (The Recycle Bin of every drive has this name.)
+    if (place.compare(QLatin1String("::{645FF040-5081-101B-9F08-00AA002F954E}"), Qt::CaseInsensitive) == 0) return {QStringLiteral("$Recycle.Bin")};
+    QStringList folders;
+    auto add = [&folders](IShellItem *item) {
+        PWSTR path = nullptr;
+        if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) folders << QDir::fromNativeSeparators(QString::fromWCharArray(path));
+        CoTaskMemFree(path);
+    };
+    Com com;
+    IShellItem *item = nullptr;
+    if (FAILED(SHCreateItemFromParsingName(wide(place).c_str(), nullptr, IID_PPV_ARGS(&item)))) return {};
+    IShellLibrary *library = nullptr;
+    if (place.endsWith(QLatin1String(".library-ms"), Qt::CaseInsensitive) &&
+        SUCCEEDED(CoCreateInstance(CLSID_ShellLibrary, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&library)))) {
+        IShellItemArray *all = nullptr;
+        if (SUCCEEDED(library->LoadLibraryFromItem(item, STGM_READ)) && SUCCEEDED(library->GetFolders(LFF_FORCEFILESYSTEM, IID_PPV_ARGS(&all)))) {
+            DWORD count = 0;
+            all->GetCount(&count);
+            for (DWORD i = 0; i < count; ++i) {
+                IShellItem *folder = nullptr;
+                if (FAILED(all->GetItemAt(i, &folder))) continue;
+                add(folder);
+                folder->Release();
+            }
+            all->Release();
+        }
+        library->Release();
+    } else {
+        add(item);
+    }
+    item->Release();
+    return folders;
+}
+
 QString command(Item item) {
     switch (item) {
     case Item::FolderMenu: return value(QString::fromLatin1(FolderMenuKeys[0]) + QStringLiteral("\\command"));

@@ -66,6 +66,11 @@ inline constexpr char OldProgramName[] = "everywhere-gui.exe";
 inline constexpr char OldProgramName[] = "everywhere-gui";
 #endif
 QStringList followRename(const QString &program);
+#ifdef Q_OS_WIN
+// The folders of a place that Explorer names by a class ("::{...}"): a library's, the Recycle Bin's. None for one that is
+// everything (This PC) or nothing on a drive (Network, Control Panel).
+QStringList foldersOf(const QString &place);
+#endif
 // The search an es: URL names: "es:" and percent escapes taken off ("es:foo%20bar" is "foo bar").
 QString searchFromUrl(const QString &url);
 

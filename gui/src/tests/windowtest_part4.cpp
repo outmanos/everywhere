@@ -2409,6 +2409,13 @@ void section61(WindowTestContext &ctx) {
         check(listed == 9 && safe == 2, "-safe-mode shows plain file and folder icons in the result list");
     }
     check(searchOf({QStringLiteral("-path"), folder}) == QStringLiteral("path:\"%1\"").arg(folder), "-path searches in that location");
+#ifdef Q_OS_WIN
+    check(searchOf({QStringLiteral("-path"), QStringLiteral("C:\"")}) == QStringLiteral("path:\"C:/\""), "-path with the drive the folder menu gives searches that drive");
+    check(searchOf({QStringLiteral("-path"), QStringLiteral("::{645FF040-5081-101B-9F08-00AA002F954E}")}) == QStringLiteral("path:\"$Recycle.Bin\""), "-path with the Recycle Bin searches the files in it");
+    check(searchOf({QStringLiteral("-path"), QStringLiteral("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}")}).isEmpty(), "-path with This PC shows everything");
+    check(CommandLine::searchIn({QStringLiteral("C:/a b"), QStringLiteral("D:/c")}) == QStringLiteral("<path:\"C:/a b\"|path:\"D:/c\">") && CommandLine::searchIn({QStringLiteral("C:/a b")}) == QStringLiteral("path:\"C:/a b\""),
+          "a library with two folders is searched as a group, so that words typed after it narrow both");
+#endif
     check(searchOf({QStringLiteral("-p"), folder}) == QStringLiteral("path:\"%1\"").arg(folder) && read({QStringLiteral("-p"), folder}).matchPath == 0,
           "-p is -path, not match path (Everything 1.5)");
     check(searchOf({QStringLiteral("-parent-path"), file}) == QStringLiteral("path:\"%1\"").arg(folder), "-parent-path searches in the parent of that location");
