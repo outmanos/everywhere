@@ -84,7 +84,7 @@ Everywhere reads the names, sizes and dates of your files once, keeps them in me
 - **Following changes:** it follows the change journal that NTFS keeps. Without those rights, Windows reports the changes in the folders it watches.
 - **Permissions:** with the service or as an administrator, the list has every name on the drive, including folders your account can't open.
 
-The wiki has the [details and limits for each file system on Linux](https://github.com/outmanos/everywhere/wiki/File-systems).
+The wiki has the [details and limits for each file system](https://github.com/outmanos/everywhere/wiki/File-systems).
 
 ## Coming from Everything?
 
