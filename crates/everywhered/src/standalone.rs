@@ -1659,7 +1659,7 @@ impl FolderIndex {
         let index = if excludes.is_empty() { index } else { index.filtered(excludes) };
         let mut index = with_volume_labels(index);
         index.omit(self.omit.load(Ordering::Relaxed));
-        let mut snapshot = in_background(|| Snapshot::of(index));
+        let mut snapshot = Snapshot::of(index);
         let _writer = self.live_lock.lock().unwrap_or_else(|error| error.into_inner());
         let mut current = self.current.write().unwrap_or_else(|e| e.into_inner());
         snapshot.version = current.version.wrapping_add(1);
@@ -2145,6 +2145,7 @@ impl FolderIndex {
         };
         let state = Arc::clone(self);
         std::thread::spawn(move || {
+            let first = state.current.read().unwrap_or_else(|e| e.into_inner()).index.is_none();
             // The rules are read before the tree, so changes the watch reports meanwhile meet the same ones.
             let excludes = state.read_excludes();
             // And the journals' positions: what changes from here on is replayed on top, so the tree holds all before.
@@ -2177,7 +2178,8 @@ impl FolderIndex {
             });
             // The version and scan are given when it is served: live changes made new versions meanwhile.
             let mut snapshot = match result {
-                // The last index is searched meanwhile.
+                // The very first list is waited for: all threads make it. Later the last one is searched meanwhile.
+                Ok(index) if first => Snapshot::of(index),
                 Ok(index) => in_background(|| Snapshot::of(index)),
                 Err(error) => Snapshot { error: Some(error.to_string()), ..Snapshot::default() },
             };
