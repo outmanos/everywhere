@@ -4434,3 +4434,23 @@ fn a_whole_name_of_nothing() {
     }
     assert_eq!(names(&idx, "wfn:regex:"), names(&idx, ""));
 }
+
+#[test]
+fn a_text_says_whether_it_asks_for_properties() {
+    let asks = |text| Index::asks_properties(text, &QueryOptions::default());
+    for text in [
+        "artist:x",
+        "a|!width:>5",
+        "regex:^a artist:x",
+        "regex:a|composer:b",
+        "regex:é artist:x",
+        "path:regex:a length:>5",
+    ] {
+        assert!(asks(text), "{text}");
+    }
+    for text in
+        ["", "a", "size:>5", "regex:^a", "regex:\"a:b\"", "case:regex:a|regex:b", "regex:é:", "artist"]
+    {
+        assert!(!asks(text), "{text}");
+    }
+}

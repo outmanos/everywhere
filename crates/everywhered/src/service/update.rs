@@ -251,6 +251,8 @@ impl State {
         // The list before, with its selection, until there is another: the caller still shows it when a search is stopped or
         // is not one.
         let mut before = None;
+        // (Before the properties are looked at: more may be read meanwhile.)
+        let props_asked = self.props_asked.load(Ordering::Acquire);
         if !reuse {
             let refinement = held
                 .as_ref()
@@ -258,6 +260,7 @@ impl State {
                     // Of this very version: what came or changed since is not in the old list and may be in the new one.
                     h.epoch == epoch
                         && h.version == version
+                        && h.props_asked == props_asked
                         && h.key.1 == options
                         && h.key.3 == utc_offset
                         && h.key.4 == match_options
@@ -339,6 +342,7 @@ impl State {
                 made: opts.now_unix,
                 unread: Further::default(),
                 numbers: HashMap::new(),
+                props_asked,
             });
             fresh = true;
         }

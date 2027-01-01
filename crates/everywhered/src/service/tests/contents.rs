@@ -135,6 +135,120 @@ fn properties_are_read_for_what_changed_and_for_everything_after_a_rescan() {
     std::fs::remove_dir_all(storage).unwrap();
 }
 
+/// The same as `index_of`, with what is in the folders and who may read it.
+fn whole_index_of(dir: &Path) -> Index {
+    fn add(b: &mut IndexBuilder, dir: &Path, parent: u32) {
+        let mut names: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap()).collect();
+        names.sort_by_key(|e| e.file_name());
+        for e in names {
+            use std::os::unix::fs::MetadataExt;
+            let meta = e.metadata().unwrap();
+            let perm = Perm { uid: meta.uid(), gid: meta.gid(), mode: (meta.mode() & 0o7777) as u16 };
+            let (size, flags) = if meta.is_dir() { (0, FLAG_DIR) } else { (meta.len(), 0) };
+            let id = b.push_with(e.file_name().as_bytes(), parent, size, 0, flags, perm).unwrap();
+            if meta.is_dir() {
+                add(b, &e.path(), id);
+            }
+        }
+    }
+    let mut b = IndexBuilder::new();
+    let mut parent = b.push(b"/", NO_PARENT, 0, 0, FLAG_DIR).unwrap();
+    for part in dir.components().skip(1) {
+        parent = b.push(part.as_os_str().as_bytes(), parent, 0, 0, FLAG_DIR).unwrap();
+    }
+    add(&mut b, dir, parent);
+    b.build()
+}
+
+/// A search for tags finds files the property reader has not come to, of those the caller may read only.
+#[test]
+fn a_search_reads_the_properties_it_asks_about() {
+    let dir = std::env::temp_dir().join(format!("everywhered-props-asked-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("music")).unwrap();
+    for n in 0..300 {
+        std::fs::write(
+            dir.join(format!("music/{n}.mp3")),
+            tagged_mp3("Song", if n < 3 { "Porter" } else { "x" }),
+        )
+        .unwrap();
+    }
+    std::fs::write(dir.join("closed.mp3"), tagged_mp3("Song", "Porter")).unwrap();
+    std::fs::set_permissions(dir.join("closed.mp3"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    let (state, storage) = state_for_test(whole_index_of(&dir), "props-asked");
+    let count = |caller: &Caller, held: &mut Option<Held>, query: &str| match search(
+        &state, caller, held, query, 0,
+    ) {
+        Response::Results { total, .. } => total,
+        _ => panic!("no results"),
+    };
+    let known = || {
+        let live = state.read();
+        let store = state.props_for(&live.index, state.epoch.load(Ordering::Acquire));
+        (0..live.index.len() as u32).filter(|&id| store.get(id).is_some()).count()
+    };
+    let (stranger, owner): (Caller, Caller) = (
+        (54321, vec![54321]),
+        (std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&dir).unwrap()), Vec::new()),
+    );
+    let mut held = None;
+    assert_eq!(count(&stranger, &mut held, "mp3"), 301);
+    assert_eq!(known(), 0, "a search for names reads nothing");
+    // The narrower text is not looked for only in what the one before had found.
+    assert_eq!(count(&stranger, &mut held, "0.mp3 composer:po"), 1);
+    assert_eq!(known(), 30, "only what can match is read");
+    assert_eq!(count(&stranger, &mut held, "composer:por"), 3);
+    assert_eq!(known(), 300, "and never what the caller may not read");
+    assert_eq!(count(&owner, &mut None, "composer:porter"), 4);
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(storage).unwrap();
+}
+
+/// What was read of files stays theirs when a folder above them is renamed, and is read again when one was renamed
+/// itself or is another file now.
+#[test]
+fn properties_follow_a_moved_folder() {
+    let dir = std::env::temp_dir().join(format!("everywhered-props-moved-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("old")).unwrap();
+    for name in ["one", "two"] {
+        std::fs::write(dir.join(format!("old/{name}.mp3")), tagged_mp3(name, "x")).unwrap();
+    }
+    let (state, storage) = state_for_test(whole_index_of(&dir), "props-moved");
+    while state.read_properties() {}
+    let at = |name: &str| dir.join(name).as_os_str().as_bytes().to_vec();
+    let entry = |name: &str| {
+        let live = state.read();
+        let id = live.index.find_paths(&[&at(name)[..]])[0].unwrap();
+        Change::Upsert {
+            path: at(&name.replace("old", "new")),
+            size: live.index.size(id),
+            mtime: live.index.mtime(id),
+            flags: live.index.flags(id),
+            perm: live.index.perm(id),
+            stamps: Stamps::default(),
+        }
+    };
+    let changes =
+        [Change::Remove { path: at("old") }, entry("old"), entry("old/one.mp3"), entry("old/two.mp3")];
+    std::fs::rename(dir.join("old"), dir.join("new")).unwrap();
+    // Nothing can be read there: what is known then came along.
+    std::fs::write(dir.join("new/one.mp3"), b"").unwrap();
+    std::fs::write(dir.join("new/two.mp3"), b"").unwrap();
+    state.apply_moves(&changes, &[(at("old"), at("new"))]);
+    while state.read_properties() {}
+    let live = state.read();
+    let store = state.props_for(&live.index, state.epoch.load(Ordering::Acquire));
+    for name in ["one", "two"] {
+        let id = live.index.find_paths(&[&at(&format!("new/{name}.mp3"))[..]])[0].unwrap();
+        let title = store.get(id).and_then(|p| p.to_props().title.map(String::from));
+        assert_eq!(title.as_deref(), Some(name));
+    }
+    drop((store, live));
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(storage).unwrap();
+}
+
 /// Tags, a rating and a comment as Dolphin gives them: found for any file and for a folder, kept from who may not
 /// read the file, and gone when they are taken away. Also when nothing told the service of the change.
 #[test]

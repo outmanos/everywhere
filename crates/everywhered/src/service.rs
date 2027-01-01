@@ -184,6 +184,9 @@ fn first_version() -> u64 {
         .map_or(0, |since| since.as_micros() as u64)
 }
 
+/// The old and the new path of what was renamed or moved.
+type PathMove = (Vec<u8>, Vec<u8>);
+
 struct State {
     live: RwLock<Live>,
     /// `None` only in tests, which have no kernel to watch.
@@ -214,6 +217,10 @@ struct State {
     marks_look: Mutex<Option<MarksLook>>,
     /// Properties were added since they were last written to disk.
     props_dirty: AtomicBool,
+    /// How often properties were read for a search (`read_properties_for`): a list from before may lack files.
+    props_asked: AtomicU64,
+    /// Renames and moves (old, new) since the records last followed them, in this epoch (`follow_moves`).
+    props_moved: Mutex<(u64, Vec<PathMove>)>,
     props_file: PathBuf,
     hashes_file: PathBuf,
     /// What a search may read from files, by default and at most.
@@ -815,6 +822,8 @@ pub fn run() -> io::Result<()> {
         props_looked: AtomicU64::new(u64::MAX),
         marks_look: Mutex::new(Some(MarksLook::default())),
         props_dirty: AtomicBool::new(false),
+        props_asked: AtomicU64::new(0),
+        props_moved: Mutex::default(),
         props_file: state_dir.join(Saved::PROPS),
         hashes_file: state_dir.join(Saved::HASHES),
         limit_config,

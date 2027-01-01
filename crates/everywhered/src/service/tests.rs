@@ -88,6 +88,8 @@ fn state_for_test(index: Index, name: &str) -> (State, PathBuf) {
         props_looked: AtomicU64::new(u64::MAX),
         marks_look: Mutex::new(None),
         props_dirty: AtomicBool::new(false),
+        props_asked: AtomicU64::new(0),
+        props_moved: Mutex::default(),
         props_file: dir.join(Saved::PROPS),
         hashes_file: dir.join(Saved::HASHES),
         limit_config: LimitConfig::BUILT_IN,

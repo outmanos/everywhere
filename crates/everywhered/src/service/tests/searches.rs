@@ -28,6 +28,7 @@ fn stale_result_ids_are_rejected_after_rescans() {
             made: 0,
             unread: crate::further::Further::default(),
             numbers: HashMap::new(),
+            props_asked: 0,
         });
         let mut limits = Limits::DEFAULT;
         for request in [request, again] {

@@ -68,6 +68,57 @@ pub(super) fn marks_in(file: &std::fs::File) -> Marks {
     Marks::read(|name| everywhere_sys::read_file_xattr(file, name).ok().flatten())
 }
 
+/// A file whose properties are to be read, and what the index has of it.
+struct Work {
+    id: u32,
+    path: Vec<u8>,
+    size: u64,
+    mtime: i64,
+    perm: everywhere_core::Perm,
+    /// Empty when only a `.metadata.efu` or the desktop gives it properties.
+    ext: Vec<u8>,
+    may_have_marks: bool,
+}
+
+impl Work {
+    fn of(index: &Index, id: u32, ext: Vec<u8>) -> Self {
+        Self {
+            id,
+            path: index.path_bytes(id),
+            size: index.size(id),
+            mtime: index.content_date(id),
+            perm: index.perm(id),
+            ext,
+            may_have_marks: State::may_have_marks(index, id),
+        }
+    }
+
+    /// The properties, and the stamp of what the desktop gave the file. A file that cannot be read or understood has none,
+    /// so it is not tried again until it changes.
+    fn read(&self, names: &mut Vec<u8>) -> Option<(u32, Props, u32)> {
+        let mut props = if self.ext.is_empty() {
+            Props::default()
+        } else {
+            let file = open_regular_file(Path::new(std::ffi::OsStr::from_bytes(&self.path))).ok();
+            if file.as_ref().is_some_and(|f| !everywhere_core::acl::as_open_as(f, self.perm)) {
+                // Others may read it than the index says: it was closed since, which the watch tells of and has it
+                // read again, or it is not the file the entry is of.
+                return None;
+            }
+            file.and_then(|f| {
+                let len = f.metadata().ok()?.len();
+                extract(&f, len, &self.ext)
+            })
+            .unwrap_or_default()
+        };
+        // A metadata file may name a folder a network mount is on, whose server may not answer.
+        let marks = if self.may_have_marks { marks_of(&self.path, names) } else { Marks::default() };
+        marks.lay_over(&mut props);
+        (props.size, props.mtime) = (self.size, self.mtime);
+        Some((self.id, props, marks.stamp()))
+    }
+}
+
 /// How far a look for what the desktop gave the files has come.
 pub(super) struct MarksLook {
     /// The numbering of the entries that `from`, the next one, is of.
@@ -216,6 +267,8 @@ impl State {
         const BATCH: usize = 256;
         /// Of the queue at a time: the files of each are asked for.
         const QUEUED: usize = 2048;
+        // Before what is new is looked at: it may be known from another place.
+        self.follow_moves();
         // What the desktop gave the entries looked at in this pass, and the entries where that is news.
         let looked_at = self.epoch.load(Ordering::Acquire);
         let news = self.look_at_marks();
@@ -321,16 +374,7 @@ impl State {
                     continue;
                 }
                 if marked || props.is_stale(index, id) {
-                    let marks = Self::may_have_marks(index, id);
-                    work.push((
-                        id,
-                        index.path_bytes(id),
-                        index.size(id),
-                        index.content_date(id),
-                        index.perm(id),
-                        ext,
-                        marks,
-                    ));
+                    work.push(Work::of(index, id, ext));
                     from_queue.push(id);
                 }
             }
@@ -344,16 +388,7 @@ impl State {
                     if unwanted(id) || !props.is_stale(index, id) {
                         continue;
                     }
-                    let marks = Self::may_have_marks(index, id);
-                    work.push((
-                        id,
-                        index.path_bytes(id),
-                        index.size(id),
-                        index.content_date(id),
-                        index.perm(id),
-                        ext,
-                        marks,
-                    ));
+                    work.push(Work::of(index, id, ext));
                     if work.len() == BATCH {
                         break;
                     }
@@ -387,31 +422,11 @@ impl State {
         let mut found = Vec::with_capacity(work.len());
         let ejectable = lock(&self.later_mounts).clone();
         let mut reading = Duration::ZERO;
-        for (n, (id, path, size, mtime, perm, ext, may_have_marks)) in work.into_iter().enumerate() {
+        for (n, work) in work.into_iter().enumerate() {
             let started = Instant::now();
-            // A file that cannot be read or understood is recorded as empty, so it is not tried again
-            // until it changes.
-            let mut props = if ext.is_empty() {
-                everywhere_core::props::Props::default()
-            } else {
-                let file = open_regular_file(Path::new(std::ffi::OsStr::from_bytes(&path))).ok();
-                if file.as_ref().is_some_and(|f| !everywhere_core::acl::as_open_as(f, perm)) {
-                    // Others may read it than the index says: it was closed since, which the watch tells of and has it
-                    // read again, or it is not the file the entry is of.
-                    continue;
-                }
-                file.and_then(|f| {
-                    let len = f.metadata().ok()?.len();
-                    extract(&f, len, &ext)
-                })
-                .unwrap_or_default()
-            };
-            // A metadata file may name a folder a network mount is on, whose server may not answer.
-            let marks = if may_have_marks { marks_of(&path, &mut names) } else { Marks::default() };
-            marks.lay_over(&mut props);
-            props.size = size;
-            props.mtime = mtime;
-            found.push((id, props, marks.stamp()));
+            let Some(read) = work.read(&mut names) else { continue };
+            found.push(read);
+            let path = work.path;
             // A drive cannot be unmounted while a file of it is open. One that may be is left alone most of the time, or a
             // stick full of pictures could not be ejected until all of them were read.
             if ejectable
@@ -434,18 +449,24 @@ impl State {
             self.queue_again(&taken);
             return true; // entries were renumbered while reading; look again
         }
+        self.keep_properties(&live.index, found);
+        more
+    }
+
+    /// Records what was read of entries of `index`, the live one.
+    fn keep_properties(&self, index: &Index, found: Vec<(u32, Props, u32)>) {
         let mut store = self.props.write().unwrap_or_else(|e| e.into_inner());
         let store = Arc::make_mut(&mut store);
         let side = lock(&self.sidecars);
         for (id, mut props, marks) in found {
             // The entry may have changed again while it was being read.
-            if (id as usize) < live.index.len()
-                && live.index.size(id) == props.size
-                && live.index.content_date(id) == props.mtime
+            if (id as usize) < index.len()
+                && index.size(id) == props.size
+                && index.content_date(id) == props.mtime
             {
-                side.overlay(&live.index, id, &mut props);
-                let props = self.prop_rules.trim(props, live.index.is_dir(id));
-                store.insert_marked(&live.index, id, props, marks);
+                side.overlay(index, id, &mut props);
+                let props = self.prop_rules.trim(props, index.is_dir(id));
+                store.insert_marked(index, id, props, marks);
             }
         }
         for owner in store.full() {
@@ -456,6 +477,134 @@ impl State {
             }
         }
         self.props_dirty.store(true, Ordering::Release);
-        more
+    }
+
+    /// Gives what was read of files to the places they have since a folder above them was moved, so they are not read
+    /// again. Not where metadata files give values by the folder: there they are.
+    fn follow_moves(&self) {
+        if lock(&self.props_moved).1.is_empty() {
+            return;
+        }
+        let live = self.read();
+        let epoch = self.epoch.load(Ordering::Acquire);
+        let (of, moves) = std::mem::take(&mut *lock(&self.props_moved));
+        if of != epoch || !live.index.metadata_files().is_empty() {
+            return;
+        }
+        drop(self.props_for(&live.index, epoch));
+        let mut store = self.props.write().unwrap_or_else(|e| e.into_inner());
+        if !lock(&self.sidecars).is_empty() {
+            return;
+        }
+        let store = Arc::make_mut(&mut store);
+        store.follow(&live.index);
+        if store.follow_moves(&live.index, &moves, |_, _| true) > 0 {
+            self.props_dirty.store(true, Ordering::Release);
+        }
+    }
+
+    /// Reads the properties a search asks about of files that the caller may read and that are not read yet: the property
+    /// reader may come to them only in hours. Nothing is held while files are read. Takes no longer than a search may
+    /// read files; what was read until then is kept, and the search finds that much.
+    pub(super) fn read_properties_for(
+        &self,
+        request: &Request,
+        caller: &Caller,
+        held: Option<&Held>,
+        limits: &Limits,
+        ctl: &Arc<Ctl>,
+    ) {
+        /// Read side by side, and kept together.
+        const PART: usize = 256;
+        let Request::Search { query, flags, sort, utc_offset, match_options, .. } = request else { return };
+        let key = (query.clone(), flags & !(FRESH | KEEP_SELECTION), *sort, *utc_offset, *match_options);
+        // More rows of the list there is.
+        if flags & FRESH == 0
+            && held.is_some_and(|h| h.key == key && h.epoch == self.epoch.load(Ordering::Acquire))
+            || self.drives_left().is_some()
+            || !Index::asks_properties(query, &options_of(&key, limits))
+        {
+            return;
+        }
+        let started = Instant::now();
+        let over = || ctl.cancel.load(Ordering::Acquire) || started.elapsed() > limits.time;
+        // Those of `ids` (all that can match without them) that are to be read.
+        let unread = |index: &Index, epoch: u64, ids: &mut Vec<u32>| {
+            let props = self.props_for(index, epoch);
+            let side = lock(&self.sidecars);
+            ids.retain(|&id| {
+                Self::property_work(index, &side, id).is_some()
+                    && props.is_stale(index, id)
+                    && self.prop_rules.wants(index, id)
+                    && index.can_read_props(id, caller.0, &caller.1)
+            });
+        };
+        let (epoch, mut ids) = {
+            // As `answer_once`: changes do not wait for it.
+            let live = self.read();
+            let version = self.batches.load(Ordering::Acquire);
+            let epoch = self.epoch.load(Ordering::Acquire);
+            let lent = self.lend(&live.index, epoch);
+            let live = lent.is_none().then_some(live);
+            let index: &Index = match (&lent, &live) {
+                (Some(lent), _) => &lent.index,
+                (None, Some(live)) => &live.index,
+                (None, None) => unreachable!("one of them holds the index"),
+            };
+            let opts = QueryOptions {
+                caller: Some(caller.clone()),
+                visible: Some(self.visibility(caller, index, version)),
+                folder_totals: Some(self.totals_for(caller, index, version)),
+                runs: Some(self.runs_for(caller, index, version)),
+                stop: Some(Arc::clone(&ctl.cancel)),
+                ..options_of(&key, limits)
+            };
+            // (A mistake in the search is told by the search.)
+            let Ok(Some(mut ids)) = index.property_candidates(query, &opts) else { return };
+            let visible = self.visibility(caller, index, version);
+            ids.retain(|&id| index.is_visible(&visible, id));
+            drop((live, lent));
+            let live = self.read();
+            if self.epoch.load(Ordering::Acquire) != epoch {
+                return;
+            }
+            unread(&live.index, epoch, &mut ids);
+            (epoch, ids)
+        };
+        if ids.is_empty() {
+            return;
+        }
+        self.follow_moves();
+        ctl.enter(PHASE_QUERYING, ids.len() as u64);
+        while !ids.is_empty() && !over() {
+            let mut part = ids.split_off(ids.len().saturating_sub(PART));
+            let asked = part.len() as u64;
+            let work: Vec<Work> = {
+                let live = self.read();
+                // After that the numbers mean other entries.
+                if self.epoch.load(Ordering::Acquire) != epoch {
+                    return;
+                }
+                unread(&live.index, epoch, &mut part);
+                let side = lock(&self.sidecars);
+                let work =
+                    |&id: &u32| Some(Work::of(&live.index, id, Self::property_work(&live.index, &side, id)?));
+                part.iter().filter_map(work).collect()
+            };
+            let found: Vec<_> = work
+                .par_iter()
+                .filter_map(|work| if over() { None } else { work.read(&mut Vec::new()) })
+                .collect();
+            ctl.done.fetch_add(asked, Ordering::Relaxed);
+            let live = self.read();
+            if self.epoch.load(Ordering::Acquire) != epoch {
+                return;
+            }
+            if !found.is_empty() {
+                self.keep_properties(&live.index, found);
+                self.props_asked.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        ctl.enter(PHASE_QUERYING, 0);
     }
 }

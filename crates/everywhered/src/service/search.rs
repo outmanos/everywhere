@@ -81,6 +81,8 @@ pub(super) struct Held {
     pub(super) unread: Further,
     /// The numbers that such requests did find (which, entry), with the date of the file's last change.
     pub(super) numbers: HashMap<(u8, u32), (i64, u64)>,
+    /// `State::props_asked` when it was made.
+    pub(super) props_asked: u64,
 }
 
 /// Selected entries, by their numbers in the index of `epoch`. The service knows of each (`State::selections`): when
@@ -590,6 +592,7 @@ impl State {
                 made: 0,
                 unread: Further::default(),
                 numbers: HashMap::new(),
+                props_asked: 0,
             });
         }
         let Some(h) = held.as_ref() else { return Response::Error("no results".into()) };
@@ -642,6 +645,7 @@ impl State {
             }
             _ => None,
         };
+        self.read_properties_for(&request, caller, held.as_ref(), limits, ctl);
         let mut response = self.answer_once(request, caller, held, limits, ctl);
         // The index was replaced while this looked at the one before: what is selected has the numbers of the new one, and
         // the answer would say that nothing is. The list is out of date as well, so it is made again (#422).

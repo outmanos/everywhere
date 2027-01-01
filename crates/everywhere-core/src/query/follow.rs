@@ -31,6 +31,26 @@ impl Index {
         self.query_tree(text, opts, props, content, false).map(Option::unwrap_or_default)
     }
 
+    /// Whether `text` asks for properties of files, which needs no index to say. Not when there is a mistake in it.
+    pub fn asks_properties(text: &str, opts: &QueryOptions) -> bool {
+        /// What stands beside a regex without asking for any. Parsing makes the regexes, which can take longer than all
+        /// else: not twice when these are the only functions.
+        const NEVER: [&str; 9] =
+            ["regex", "case", "nocase", "path", "nopath", "file", "folder", "ext", "wholeword"];
+        let lower = text.to_ascii_lowercase();
+        let mut parts = lower.split(':');
+        parts.next_back();
+        let named = |part: &str| {
+            let name = part.trim_end_matches(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'));
+            let start = name.rfind(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_'));
+            name.len() == part.len() && NEVER.contains(&&name[start.map_or(0, |at| at + 1)..])
+        };
+        if lower.contains("regex:") && parts.all(named) {
+            return false;
+        }
+        Parser::new(text, opts).top().is_ok_and(|tree| tree.reads_props())
+    }
+
     /// The entries `text` can find whatever properties (`artist:`, `width:`) they have, for a caller that has not read
     /// those of all files yet. `None` when it asks for no properties.
     pub fn property_candidates(

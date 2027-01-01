@@ -115,6 +115,21 @@ impl State {
             }
         }
         live.index = Arc::new(next);
+        // What was read of files goes along with a folder that was moved (`follow_moves`).
+        if !moves.is_empty() {
+            let epoch = self.epoch.load(Ordering::Acquire);
+            let mut moved = lock(&self.props_moved);
+            if moved.0 != epoch {
+                *moved = (epoch, Vec::new());
+            }
+            let new: Vec<&[u8]> = moves.iter().map(|(_, new)| new.as_slice()).collect();
+            let folder = || live.index.find_paths(&new).into_iter().flatten().any(|id| live.index.is_dir(id));
+            if moved.1.len() + moves.len() > PROPS_QUEUE_MAX {
+                moved.1.clear();
+            } else if !moved.1.is_empty() || folder() {
+                moved.1.extend_from_slice(moves);
+            }
+        }
         // What the watch just added or changed goes to the property reader: a media file has its own properties read,
         // and any other may be a metadata file or be named by one.
         if live.props_queue.len() + sort_changed.len() + (live.index.len() - old_len) <= PROPS_QUEUE_MAX {
