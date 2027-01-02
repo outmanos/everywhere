@@ -783,7 +783,7 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
         const bool detailed = Tooltips::detailedAt(m_options.detailedResultTooltips, true, false, false, true);
         m_grid->viewport()->setProperty("tooltipDetailed", detailed);
         return detailed ? m_model->detailedToolTip(index.row(), ResultModel::tooltipColumns(shownColumns(), m_options.detailedTooltipProperties)) : m_model->data(index, Qt::DisplayRole).toString();
-    }, QStringLiteral("results/thumbnails"));
+    }, QStringLiteral("results/thumbnails"), {400});  // as soon as in Everything
     const auto dismissResultTips = [this] { Tooltips::dismiss(m_view->viewport()); Tooltips::dismiss(m_grid->viewport()); };
     connect(m_model, &QAbstractItemModel::modelReset, this, dismissResultTips);
     // (Thumbnails come in and files change all the time.)

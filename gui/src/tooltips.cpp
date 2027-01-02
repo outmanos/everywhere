@@ -13,8 +13,6 @@
 #include <QMap>
 #include <QLabel>
 #include <QScreen>
-#include <QTextDocument>
-#include <QtMath>
 #include <optional>
 
 namespace Tooltips {
@@ -82,15 +80,14 @@ private:
         const QRect area = screen->availableGeometry();
         const int primaryWidth = QGuiApplication::primaryScreen() ? QGuiApplication::primaryScreen()->geometry().width() : area.width();
         const int limit = qMax(1, qMin(area.width(), m_preferences.maxResultWidth > 0 ? m_preferences.maxResultWidth : primaryWidth));
-        const QMargins margins = label->contentsMargins();
-        const int horizontal = margins.left() + margins.right() + 2 * label->margin();
-        const int vertical = margins.top() + margins.bottom() + 2 * label->margin();
-        QTextDocument document; document.setDefaultFont(label->font()); document.setDocumentMargin(0);
-        document.setHtml(label->text()); document.setTextWidth(-1);
-        const int width = qMin(limit, qCeil(document.idealWidth()) + horizontal);
-        document.setTextWidth(qMax(1, width - horizontal));
-        label->setWordWrap(true);
-        label->setFixedSize(width, qMin(area.height(), qCeil(document.size().height()) + vertical));
+        // Lines are broken only when they do not fit: asked of the label itself, which knows its margins.
+        label->setWordWrap(false);
+        QSize size = label->sizeHint();
+        if (size.width() > limit) {
+            label->setWordWrap(true);
+            size = QSize(limit, label->heightForWidth(limit));
+        }
+        label->setFixedSize(size.width(), qMin(area.height(), size.height()));
         label->move(qBound(area.left(), label->x(), area.right() - label->width() + 1), qBound(area.top(), label->y(), area.bottom() - label->height() + 1));
     }
     bool allowed(QWidget *widget) const {
@@ -140,11 +137,8 @@ private:
             m_delay = reshow ? (m_preferences.reshow > 0 ? m_preferences.reshow : widget->property("tooltipReshowMs").toInt()) : initial(widget);
         }
         m_position = position;
-        // A hand is never quite still: only a real move on the same item starts the wait again.
-        if (!m_shown && (!m_timer.isActive() || (position - m_from).manhattanLength() > 4)) {
-            m_from = position;
-            m_timer.start(m_delay);
-        }
+        // A move on the same item does not start the wait again, as in Everything: a hand is never quite still.
+        if (!m_shown && !m_timer.isActive()) m_timer.start(m_delay);
     }
     void show() {
         if (!m_widget || !m_widget->isVisible() || !m_widget->isEnabled() || !allowed(m_widget)) { clear(); return; }
@@ -152,6 +146,10 @@ private:
         if (m_text.isEmpty()) { clear(); return; }
         const bool result = m_widget->property("canonicalTooltipKey").toString().startsWith(QLatin1String("results/"));
         const QString formatted = html(result ? breakable(m_text) : m_text);
+        // Qt's opening animation shows the popup when it ends, also one that was hidden meanwhile: it then stayed on the screen,
+        // and kept the program from ending.
+        QApplication::setEffectEnabled(Qt::UI_FadeTooltip, false);
+        QApplication::setEffectEnabled(Qt::UI_AnimateTooltip, false);
         QToolTip::showText(m_position, formatted, m_widget, m_widget->rect(), m_preferences.duration > 0 ? m_preferences.duration : m_widget->toolTipDuration());
         // Keep a guarded public QWidget handle so input cancellation has no delayed-hide grace period.
         // The popup with this text, which may not be visible yet while Windows fades it in.
@@ -206,7 +204,7 @@ private:
     QPalette m_systemPalette;
     QPointer<QWidget> m_widget, m_popup;
     QTimer m_timer;
-    QPoint m_position, m_from;  // the pointer, and where it was when the wait began
+    QPoint m_position;
     QString m_text;
     QMap<QWidget *, std::function<QString(const QPoint &)>> m_providers;
     Preferences m_preferences;

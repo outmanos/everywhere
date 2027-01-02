@@ -514,13 +514,13 @@ void section39(WindowTestContext &ctx) {
             QElapsedTimer rest; rest.start();
             int moves = 0;
             while (!showing(dynamicText)() && rest.elapsed() < 3000) {
-                const QPointF at(second.rect().center() + QPoint(++moves % 2, 0));
+                const QPointF at(second.rect().center() + QPoint(++moves % 2 * 8, 0));
                 QMouseEvent move(QEvent::MouseMove, at, second.mapToGlobal(at), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
                 QApplication::sendEvent(&second, &move);
                 Tooltips::refresh(&second);
                 wait(40);
             }
-            check(moves > 3 && rest.elapsed() < 1500, "neither a trembling hand nor changes of the list hold a tooltip back");
+            check(moves > 3 && rest.elapsed() < 1500, "neither moves on the same file nor changes of the list hold a tooltip back");
             dynamicText = QStringLiteral("the changed file"); Tooltips::refresh(&second);
             check(until(showing(dynamicText), 1000), "a tooltip that is shown says what changed");
             Tooltips::dismiss(&second);
@@ -560,6 +560,11 @@ void section39(WindowTestContext &ctx) {
         QLabel *popup = nullptr;
         for (QWidget *widget : QApplication::topLevelWidgets()) if (auto *label = qobject_cast<QLabel *>(widget); label && label->isVisible() && widget->windowType() == Qt::ToolTip && label->text() == QToolTip::text()) popup = label;
         check(popup && popup->width() <= 180 && popup->height() > 40 && popup->font().pixelSize() == 18, "result tips wrap to their configured maximum width using the configured pixel font size");
+        preferences.maxResultWidth = 0; dynamicText = QStringLiteral("Path: /disposable/some long-named folder/for the album.jpg\nSize: 52 bytes\nDate Modified: today");
+        Tooltips::configure(preferences); hover(&second); until(showing(QStringLiteral("for the album")), 3000);
+        popup = nullptr;
+        for (QWidget *widget : QApplication::topLevelWidgets()) if (auto *label = qobject_cast<QLabel *>(widget); label && label->isVisible() && widget->windowType() == Qt::ToolTip && label->text() == QToolTip::text()) popup = label;
+        check(popup && !popup->wordWrap() && popup->size() == popup->sizeHint(), "and one that fits has each line whole, and all of them");
         Tooltips::configure({}); hover(&first); until(showing(QStringLiteral("option help")), 3000);
         popup = nullptr;
         for (QWidget *widget : QApplication::topLevelWidgets()) if (auto *label = qobject_cast<QLabel *>(widget); label && label->isVisible() && widget->windowType() == Qt::ToolTip && label->text() == QToolTip::text()) popup = label;
