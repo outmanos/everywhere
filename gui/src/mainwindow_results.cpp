@@ -1607,6 +1607,11 @@ bool MainWindow::event(QEvent *event) {
     if (event->type() == QEvent::Show || event->type() == QEvent::WinIdChange) applySnapFrame();
 #endif
     if (event->type() == QEvent::StatusTip && !m_options.menuHelpInStatusBar) { statusBar()->clearMessage(); event->accept(); return true; }
+    if (event->type() == QEvent::LocaleChange) {  // dates and numbers are written another way now
+        ResultModel::setDisplay(m_options.sizeFormat, m_options.dateFormat, m_options.thousands);
+        if (m_view) m_view->viewport()->update();
+        if (m_grid) m_grid->viewport()->update();
+    }
     if (event->type() == QEvent::WindowActivate && m_options.focusSearchOnActivate && m_search) {
         m_search->setFocus();
         m_search->selectAll();

@@ -39,6 +39,9 @@ bool setLauncher(const QString &dir, const QString &command, bool on);
 // h hh (12 hours), H HH (24 hours), m mm, s ss, t tt (A, AM), SSS to SSSSSSS (fractions of a second, to the 100 ns
 // tick); 'text' as it is. Empty for 0.
 QString formatDate(qint64 fileTime, const QString &format);
+// How the system writes a short date, and with the time; years have four digits. For QLocale().toString.
+QString systemDateFormat();
+QString systemDateTimeFormat(bool seconds = false);
 // A length as Everything's duration_format writes it: d h m s are what the larger unit leaves, padded to their number; [h] is all of it; SSS thousandths.
 QString formatDuration(quint64 ms, const QString &format);
 

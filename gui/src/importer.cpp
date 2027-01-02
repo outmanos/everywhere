@@ -888,7 +888,7 @@ void readBookmarks(const Table &t, Plan *p, const PathMap &map) {
     if (unsupportedContext > 0) p->notes << QStringLiteral("%1 bookmarks contain inactive or unsupported index/server/link settings; supported fields were retained.").arg(unsupportedContext);
     if (unusedFileLists > 0) p->notes << QStringLiteral("%1 bookmarks have a file-list path without selecting the File List index; those paths were not applied.").arg(unusedFileLists);
     if (unsupportedFolders > 0) p->notes << QStringLiteral("%1 bookmarks with a literal slash inside a folder name were not imported.").arg(unsupportedFolders);
-    if (skipped > 0) p->notes << QStringLiteral("Bookmarks.csv: %1 entries with unknown types or empty names were left out").arg(skipped);
+    if (skipped > 0) p->notes << QStringLiteral("Bookmarks.csv: %L1 entries with unknown types or empty names were left out").arg(skipped);
 }
 
 void readSession(const QByteArray &bytes, Plan *p, const PathMap &map) {
@@ -990,7 +990,7 @@ Plan plan(const QStringList &paths, const PathMap &map, const Options &current, 
             p.notes << QStringLiteral("Search History.csv: %1 searches").arg(p.history.size());
         } else if (name == QLatin1String("run history.csv")) {
             readRunHistory(tableOf(bytes), &p, map);
-            p.notes << QStringLiteral("Run History.csv: %1 files").arg(p.runs.size());
+            p.notes << QStringLiteral("Run History.csv: %L1 files").arg(p.runs.size());
         } else if (name == QLatin1String("session.json")) {
             readSession(bytes, &p, map);
             p.notes << QStringLiteral("Session.json: %1 tabs").arg(p.tabs.size());

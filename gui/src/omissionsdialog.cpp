@@ -1,3 +1,4 @@
+#include "behavior.h"
 #include "i18n.h"
 #include "omissionsdialog.h"
 #include "tooltips.h"
@@ -62,7 +63,7 @@ void fillItem(QTreeWidgetItem *item, const Omission &o) {
     item->setCheckState(0, o.disabled ? Qt::Unchecked : Qt::Checked);
     item->setText(0, o.kind == Omission::Extension ? QStringLiteral(".%1").arg(o.text.startsWith(QLatin1Char('.')) ? o.text.mid(1) : o.text) : o.text);
     item->setText(1, OmissionsDialog::typeName(o));
-    item->setText(2, QLocale().toString(QDateTime::fromSecsSinceEpoch(o.added), QLocale::ShortFormat));
+    item->setText(2, QLocale().toString(QDateTime::fromSecsSinceEpoch(o.added), Behavior::systemDateTimeFormat()));
     item->setToolTip(0, Tooltips::plain(OmissionsDialog::label(o)));
 }
 

@@ -286,6 +286,21 @@ bool setLauncher(const QString &dir, const QString &command, bool on) {
     return true;
 }
 
+QString systemDateFormat() {
+    QString format = QLocale().dateFormat(QLocale::ShortFormat);
+#ifndef Q_OS_WIN
+    // (On Windows it is what the user set there, two digits included.)
+    if (!format.contains(QLatin1String("yyyy"))) format.replace(QLatin1String("yy"), QLatin1String("yyyy"));
+#endif
+    return format;
+}
+
+QString systemDateTimeFormat(bool seconds) {
+    QString time = QLocale().timeFormat(QLocale::ShortFormat);
+    if (seconds && !time.contains(QLatin1Char('s'))) time.replace(QLatin1String("mm"), QLatin1String("mm:ss"));
+    return systemDateFormat() + QLatin1Char(' ') + time;
+}
+
 QString formatDuration(quint64 ms, const QString &format) {
     // d h m s are what is left after the larger unit, padded to their number; [h] is all of it, and SSS the thousandths.
     const auto pad = [](quint64 value, int width) { return QStringLiteral("%1").arg(value, width, 10, QLatin1Char('0')); };

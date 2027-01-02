@@ -1,3 +1,4 @@
+#include "behavior.h"
 #include "settingsfile.h"
 #include "files.h"
 #include "protocol.h"
@@ -429,11 +430,11 @@ void UndoHistoryDialog::apply() {
         if (!text.isEmpty() && !(e.name + QLatin1Char(' ') + e.path + QLatin1Char(' ') + e.newName + QLatin1Char(' ') + e.newPath).contains(text, Qt::CaseInsensitive)) continue;
         const int row = m_table->rowCount();
         m_table->insertRow(row);
-        const QStringList cells = {e.when.toString(Qt::TextDate), e.action, e.name, e.path, e.newName, e.newPath};
+        const QStringList cells = {QLocale().toString(e.when, Behavior::systemDateTimeFormat(true)), e.action, e.name, e.path, e.newName, e.newPath};
         for (int c = 0; c < cells.size(); ++c) m_table->setItem(row, c, new QTableWidgetItem(cells[c]));
         m_table->item(row, 0)->setData(Qt::UserRole, e.step);
     }
-    m_count->setText(QStringLiteral("%1 items").arg(m_table->rowCount()));
+    m_count->setText(QStringLiteral("%L1 items").arg(m_table->rowCount()));
 }
 
 int UndoHistoryDialog::rowCount() const { return m_table->rowCount(); }
@@ -477,7 +478,7 @@ SetFileTimeDialog::SetFileTimeDialog(QWidget *parent) : QDialog(parent) {
         group->choices << Custom;
         group->custom = new QDateTimeEdit(QDateTime::currentDateTime());
         group->custom->setAccessibleName(r->text().remove(QLatin1Char('&')));
-        group->custom->setDisplayFormat(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
+        group->custom->setDisplayFormat(Behavior::systemDateTimeFormat(true));
         Tooltips::set(group->custom, QStringLiteral("Choose the local date and time to assign to this timestamp."), QStringLiteral("fileTime/custom%1").arg(kindIndex), 1005 + kindIndex * 6);
         group->custom->setEnabled(false);
         connect(r, &QRadioButton::toggled, group->custom, &QWidget::setEnabled);

@@ -1101,6 +1101,34 @@ void section28(WindowTestContext &ctx) {
             check(formatDate(morning, QStringLiteral("dd MMM yyyy h:mm tt")) == QStringLiteral("07 %1 2005 9:05 %2").arg(shortMonth, locale.amText()) &&
                       formatDate(0, QStringLiteral("yyyy")).isEmpty(),
                   "dates follow Everything's letters");
+            {
+                // Dates and numbers are as the system writes them, until an option says otherwise.
+                const QLocale before;
+                const Options fresh;
+                const qint64 moment = (QDateTime(QDate(2027, 1, 2), QTime(15, 4, 5)).toSecsSinceEpoch() + 11644473600LL) * 10000000;
+                const auto written = [&](const char *name) {
+                    QLocale::setDefault(QLocale(QString::fromLatin1(name)));
+                    ResultModel::setStandards(0, QString());
+                    ResultModel::setDisplay(Options::SizeBytes, fresh.dateFormat, fresh.thousands);
+                    QString text = ResultModel::formatTime(moment) + QLatin1Char('|') + ResultModel::formatSize(1234567);
+                    // French and English put narrow and no-break spaces there.
+                    for (const char16_t space : {u'\u00a0', u'\u202f'}) text.replace(QChar(space), QLatin1Char(' '));
+                    return text;
+                };
+                const QStringList got{written("fr_FR"), written("en_US"), written("de_DE"), written("sv_SE")};
+                const QStringList want{QStringLiteral("02/01/2027 15:04|1 234 567"), QStringLiteral("1/2/2027 3:04 PM|1,234,567"), QStringLiteral("02.01.2027 15:04|1.234.567"),
+                                       QStringLiteral("2027-01-02 15:04|1 234 567")};
+#ifdef Q_OS_WIN
+                // (A name of a locale gets Qt's own formats there, whose years have two digits.)
+                const bool same = got[0] == want[0] && got[3] == want[3];
+#else
+                const bool same = got == want;
+#endif
+                if (!same) std::printf("  written: %s\n", qPrintable(got.join(QStringLiteral(" ; "))));
+                check(same, "dates and numbers are written as the system writes them");
+                QLocale::setDefault(before);
+                ResultModel::setDisplay(window.options().sizeFormat, window.options().dateFormat, window.options().thousands);
+            }
             ResultModel::setStandards(0, QStringLiteral("yyyy-MM-dd HH:mm:ss.SSSSSSS"));
             const QString column = ResultModel::formatTime(morning);
             ResultModel::setStandards(0, QString());

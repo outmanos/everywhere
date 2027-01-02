@@ -1023,7 +1023,7 @@ bool MainWindow::findStep(bool forward, bool includeCurrent) {
             return true;
         }
         if (clock.elapsed() > 2500) {
-            setStatus(I18n::text("Looked at %1 results without finding %2").arg(n).arg(needle), true);
+            setStatus(I18n::text("Looked at %1 results without finding %2").arg(QLocale().toString(n)).arg(needle), true);
             return false;
         }
     }
@@ -1144,7 +1144,7 @@ void MainWindow::showPropertiesOf(const QList<ev::Row> &rows) {
         form->addRow(QStringLiteral("Name"), new QLabel(ev::decodePath(r.name())));
         form->addRow(QStringLiteral("Location"), new QLabel(ResultModel::displayPath(ev::decodePath(r.parent()))));
         form->addRow(QStringLiteral("Type"), new QLabel(r.isDir() ? QStringLiteral("Folder") : QStringLiteral("File")));
-        form->addRow(QStringLiteral("Size"), new QLabel(r.size || !r.isDir() ? QStringLiteral("%1 (%2 bytes)").arg(ResultModel::formatSize(r.size)).arg(r.size) : QStringLiteral("-")));
+        form->addRow(QStringLiteral("Size"), new QLabel(r.size || !r.isDir() ? QStringLiteral("%1 (%2 bytes)").arg(ResultModel::formatSize(r.size), QLocale().toString(r.size)) : QStringLiteral("-")));
         form->addRow(QStringLiteral("Modified"), new QLabel(ResultModel::formatTime(r.mtime)));
         form->addRow(QStringLiteral("Created"), new QLabel(ResultModel::formatTime(r.created)));
         form->addRow(QStringLiteral("Accessed"), new QLabel(ResultModel::formatTime(r.accessed)));
@@ -1157,8 +1157,8 @@ void MainWindow::showPropertiesOf(const QList<ev::Row> &rows) {
             folders += r.isDir();
         }
         dialog.setWindowTitle(QStringLiteral("Properties"));
-        form->addRow(QStringLiteral("Items"), new QLabel(I18n::text("%1 (%2 folders, %3 files)").arg(rows.size()).arg(folders).arg(rows.size() - folders)));
-        form->addRow(QStringLiteral("Total size"), new QLabel(I18n::text("%1 (%2 bytes)").arg(ResultModel::formatSize(total)).arg(total)));
+        form->addRow(QStringLiteral("Items"), new QLabel(I18n::text("%1 (%2 folders, %3 files)").arg(QLocale().toString(rows.size()), QLocale().toString(folders), QLocale().toString(rows.size() - folders))));
+        form->addRow(QStringLiteral("Total size"), new QLabel(I18n::text("%1 (%2 bytes)").arg(ResultModel::formatSize(total), QLocale().toString(total))));
     }
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);

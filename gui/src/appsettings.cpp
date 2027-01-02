@@ -1,3 +1,4 @@
+#include "i18n.h"
 #include "settingsfile.h"
 #include "appsettings.h"
 #include "resultcolors.h"
@@ -331,7 +332,7 @@ void saveSearchStats(const SearchStats &stats) {
 
 QStringList Options::dateFormatNames() {
     return {QStringLiteral("2026-11-13 14:05"), QStringLiteral("2026-11-13 14:05:09"), QStringLiteral("13/11/2026 14:05"),
-            QStringLiteral("11/13/2026 2:05 PM"), QStringLiteral("System (short)")};
+            QStringLiteral("11/13/2026 2:05 PM"), I18n::text("System default")};
 }
 
 QString Options::dateFormatPattern(int index) {

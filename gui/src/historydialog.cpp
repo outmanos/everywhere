@@ -1,8 +1,10 @@
+#include "behavior.h"
 #include "i18n.h"
 #include "historydialog.h"
 #include "files.h"
 #include "tooltips.h"
 
+#include <QLocale>
 #include <QDateTime>
 #include <QDialogButtonBox>
 #include <QFile>
@@ -130,7 +132,7 @@ void HistoryDialog::fill() {
         m_table->setItem(row, 1, count);
         // Searches with no date (from before dates were kept) sort by their place in the history: newest first.
         const qint64 key = st.last > 0 ? st.last : 0;
-        m_table->setItem(row, 2, new SortItem(st.last > 0 ? QDateTime::fromSecsSinceEpoch(st.last).toString(Qt::TextDate) : QString(), key, m_history.size() - row));
+        m_table->setItem(row, 2, new SortItem(st.last > 0 ? QLocale().toString(QDateTime::fromSecsSinceEpoch(st.last), Behavior::systemDateTimeFormat()) : QString(), key, m_history.size() - row));
     }
     m_table->setSortingEnabled(true);
     m_table->sortByColumn(sortColumn, sortOrder);

@@ -1,3 +1,4 @@
+#include "behavior.h"
 #include "i18n.h"
 #include "advancedsearch.h"
 #include "tooltips.h"
@@ -232,7 +233,7 @@ AdvancedSearchDialog::AdvancedSearchDialog(const QStringList &filters, int curre
             d = new MaybeDate(QDate(1970, 1, 1));
             d->setMinimumDate(QDate(1970, 1, 1));
             d->setSpecialValueText(QStringLiteral(" "));  // the earliest date means "not set"
-            d->setDisplayFormat(QStringLiteral("yyyy-MM-dd"));
+            d->setDisplayFormat(Behavior::systemDateFormat());
             d->setCalendarPopup(true);
         }
         line->addWidget(pair[0]);

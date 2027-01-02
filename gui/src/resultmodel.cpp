@@ -595,6 +595,10 @@ void ResultModel::onHashes(quint64 generation, int page, int algo, bool ok, cons
     }
 }
 
+namespace {
+QString number(qulonglong n);  // as the system and the options write it
+}
+
 QVariant ResultModel::hashCell(int row, int column) const {
     const int key = (row / PageSize) * HashKindCount + hashKind(column);
     auto it = m_hashes.constFind(key);
@@ -614,7 +618,7 @@ QVariant ResultModel::hashCell(int row, int column) const {
         if (bytes.size() != 8) return {};
         const quint64 n = qFromLittleEndian<quint64>(bytes.constData());
         if (column == DateRun) return formatTime(static_cast<qint64>(n));
-        return column == SizeOnDisk ? QVariant(formatSize(n)) : QVariant(QString::number(n));
+        return column == SizeOnDisk ? QVariant(formatSize(n)) : QVariant(column == FileId || column == ParentFileId ? QString::number(n) : number(n));
     }
     return QString::fromLatin1(bytes.toHex());
 }
@@ -820,7 +824,8 @@ int ResultModel::columnCount(const QModelIndex &parent) const { return parent.is
 
 namespace {
 int g_sizeFormat = 0;
-int g_dateFormat = 0;
+int g_dateFormat = 4;
+QString g_systemDate;  // how the system writes dates, asked once: it is written for every row that is painted
 bool g_thousands = true;
 int g_sizeStandard = 0;
 bool isTimeColumn(int column) {
@@ -864,6 +869,7 @@ void ResultModel::setThumbnailsWithout(const QString &files, const QString &fold
 void ResultModel::setDisplay(int sizeFormat, int dateFormat, bool thousands) {
     g_sizeFormat = sizeFormat;
     g_dateFormat = dateFormat;
+    g_systemDate = Behavior::systemDateTimeFormat();
     g_thousands = thousands;
 }
 
@@ -1054,7 +1060,9 @@ QString ResultModel::formatTime(qint64 fileTime) {
     const qint64 epochSeconds = fileTime / 10000000 - 11644473600LL;
     const QDateTime when = QDateTime::fromSecsSinceEpoch(epochSeconds);
     const QString pattern = Options::dateFormatPattern(g_dateFormat);
-    return pattern.isEmpty() ? QLocale().toString(when, QLocale::ShortFormat) : when.toString(pattern);
+    if (!pattern.isEmpty()) return when.toString(pattern);
+    if (g_systemDate.isEmpty()) g_systemDate = Behavior::systemDateTimeFormat();
+    return QLocale().toString(when, g_systemDate);
 }
 
 void ResultModel::setSortStyle(int column, const QColor &fg, const QColor &bg) {
@@ -1296,21 +1304,21 @@ QVariant ResultModel::rowValue(const ev::Row &value, int column) {
     case Width: return number(r->props.width);
     case Height: return number(r->props.height);
     case IsoSpeed: return number(r->props.isoSpeed);
-    case FStop: return r->props.fStop ? QVariant(QStringLiteral("f/%1").arg(r->props.fStop / 100.0, 0, 'g', 3)) : QVariant();
-    case FocalLength: return r->props.focalLength ? QVariant(QStringLiteral("%1 mm").arg(r->props.focalLength / 100.0, 0, 'g', 4)) : QVariant();
+    case FStop: return r->props.fStop ? QVariant(QStringLiteral("f/%L1").arg(r->props.fStop / 100.0, 0, 'g', 3)) : QVariant();
+    case FocalLength: return r->props.focalLength ? QVariant(QStringLiteral("%L1 mm").arg(r->props.focalLength / 100.0, 0, 'g', 4)) : QVariant();
     case ExposureTime: {
         const quint32 us = r->props.exposureUs;
         if (us == 0) return {};
-        return us < 1000000 ? QVariant(QStringLiteral("1/%1").arg((1000000 + us / 2) / us)) : QVariant(QStringLiteral("%1 s").arg(us / 1e6, 0, 'g', 3));
+        return us < 1000000 ? QVariant(QStringLiteral("1/%L1").arg((1000000 + us / 2) / us)) : QVariant(QStringLiteral("%L1 s").arg(us / 1e6, 0, 'g', 3));
     }
     case LensModel: return r->props.lensModel;
     case Latitude:
-        return r->props.latitude ? QVariant(QStringLiteral("%1 %2").arg(qAbs(r->props.latitude) / 1e6, 0, 'f', 6).arg(r->props.latitude < 0 ? 'S' : 'N')) : QVariant();
+        return r->props.latitude ? QVariant(QStringLiteral("%L1 %2").arg(qAbs(r->props.latitude) / 1e6, 0, 'f', 6).arg(r->props.latitude < 0 ? 'S' : 'N')) : QVariant();
     case Longitude:
-        return r->props.longitude ? QVariant(QStringLiteral("%1 %2").arg(qAbs(r->props.longitude) / 1e6, 0, 'f', 6).arg(r->props.longitude < 0 ? 'W' : 'E')) : QVariant();
-    case Altitude: return r->props.altitude ? QVariant(QStringLiteral("%1 m").arg(r->props.altitude / 100.0, 0, 'f', 1)) : QVariant();
+        return r->props.longitude ? QVariant(QStringLiteral("%L1 %2").arg(qAbs(r->props.longitude) / 1e6, 0, 'f', 6).arg(r->props.longitude < 0 ? 'W' : 'E')) : QVariant();
+    case Altitude: return r->props.altitude ? QVariant(QStringLiteral("%L1 m").arg(r->props.altitude / 100.0, 0, 'f', 1)) : QVariant();
     case VideoFormat: return r->props.videoFormat;
-    case FrameRate: return r->props.frameRate ? QVariant(QStringLiteral("%1 fps").arg(r->props.frameRate / 1000.0, 0, 'g', 4)) : QVariant();
+    case FrameRate: return r->props.frameRate ? QVariant(QStringLiteral("%L1 fps").arg(r->props.frameRate / 1000.0, 0, 'g', 4)) : QVariant();
     case FrameCount: return number(r->props.frameCount);
     case VideoTrackCount: return number(r->props.videoTracks);
     case AudioTrackCount: return number(r->props.audioTracks);
@@ -1333,14 +1341,14 @@ QVariant ResultModel::rowValue(const ev::Row &value, int column) {
     case EncodedBy: return r->props.encodedBy;
     case Publisher: return r->props.publisher;
     case TotalBitrate: return r->props.lengthMs ? QVariant(QStringLiteral("%1 kbps").arg(r->size * 8 / r->props.lengthMs)) : QVariant();
-    case AspectRatio: return r->props.width && r->props.height ? QVariant(QStringLiteral("%1:1").arg(double(r->props.width) / r->props.height, 0, 'f', 2)) : QVariant();
+    case AspectRatio: return r->props.width && r->props.height ? QVariant(QStringLiteral("%L1:1").arg(double(r->props.width) / r->props.height, 0, 'f', 2)) : QVariant();
     case HorizontalResolution: return r->props.horizontalResolution ? QVariant(QStringLiteral("%1 dpi").arg(r->props.horizontalResolution)) : QVariant();
     case VerticalResolution: return r->props.verticalResolution ? QVariant(QStringLiteral("%1 dpi").arg(r->props.verticalResolution)) : QVariant();
     case FocalLength35mm: return r->props.focalLength35mm ? QVariant(QStringLiteral("%1 mm").arg(r->props.focalLength35mm)) : QVariant();
-    case Brightness: return r->props.brightness ? QVariant(QString::number(r->props.brightness / 1000.0, 'g', 4)) : QVariant();
-    case ExposureBias: return r->props.exposureBias ? QVariant(QStringLiteral("%1 EV").arg(r->props.exposureBias / 1000.0, 0, 'g', 3)) : QVariant();
-    case MaxAperture: return r->props.maxAperture ? QVariant(QStringLiteral("f/%1").arg(r->props.maxAperture / 100.0, 0, 'g', 3)) : QVariant();
-    case SubjectDistance: return r->props.subjectDistance ? QVariant(QStringLiteral("%1 m").arg(r->props.subjectDistance / 100.0, 0, 'f', 2)) : QVariant();
+    case Brightness: return r->props.brightness ? QVariant(QLocale().toString(r->props.brightness / 1000.0, 'g', 4)) : QVariant();
+    case ExposureBias: return r->props.exposureBias ? QVariant(QStringLiteral("%L1 EV").arg(r->props.exposureBias / 1000.0, 0, 'g', 3)) : QVariant();
+    case MaxAperture: return r->props.maxAperture ? QVariant(QStringLiteral("f/%L1").arg(r->props.maxAperture / 100.0, 0, 'g', 3)) : QVariant();
+    case SubjectDistance: return r->props.subjectDistance ? QVariant(QStringLiteral("%L1 m").arg(r->props.subjectDistance / 100.0, 0, 'f', 2)) : QVariant();
     case BeatsPerMinute: return number(r->props.beatsPerMinute);
     case TotalEditingTime: return formatLength(r->props.totalEditingTimeMs);
     case Contrast: return r->props.contrast;

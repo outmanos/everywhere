@@ -597,7 +597,7 @@ IndexJournalDialog::IndexJournalDialog(const QString &socketPath, QWidget *paren
     });
     connect(m_delete, &QPushButton::clicked, this, [this] {
         const int count = m_table->selectionModel()->selectedRows().size();
-        if (QMessageBox::question(this, I18n::name("&Delete"), I18n::text("Move the selected items to the trash?") + QStringLiteral(" (%1)").arg(count)) != QMessageBox::Yes) return;
+        if (QMessageBox::question(this, I18n::name("&Delete"), I18n::text("Move the selected items to the trash?") + QStringLiteral(" (%L1)").arg(count)) != QMessageBox::Yes) return;
         QStringList failed;
         const int done = deleteSelected(&failed);
         m_status->setText(failed.isEmpty() ? QStringLiteral("%1 deleted").arg(done) : QStringLiteral("%1 deleted; could not delete %2").arg(done).arg(failed.join(QStringLiteral(", "))));
@@ -682,7 +682,7 @@ bool IndexJournalDialog::reload(QString *error) {
 
 bool IndexJournalDialog::loadMore(QString *error) { return m_more && m_last > 1 ? fetch(m_last, error) : true; }
 
-QString IndexJournalDialog::statusText() const { return QStringLiteral("%1 items").arg(m_table->rowCount()); }
+QString IndexJournalDialog::statusText() const { return QStringLiteral("%L1 items").arg(m_table->rowCount()); }
 int IndexJournalDialog::rowCount() const { return m_table->rowCount(); }
 QString IndexJournalDialog::pathAt(int row) const { return m_table->item(row, 3)->text(); }
 QString IndexJournalDialog::actionAt(int row) const { return m_table->item(row, 2)->text(); }

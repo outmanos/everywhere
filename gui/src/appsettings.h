@@ -216,7 +216,7 @@ struct Options {
     int readPatternMb = 16;   // the same for regular expressions and whole words
     // Results
     int sizeFormat = SizeKilobytes;
-    int dateFormat = 0;  // an index into dateFormats()
+    int dateFormat = 4;  // an index into dateFormats(): the system's
     bool thousands = true;
     // The filters, in the order they are listed
     QList<Filter> filters = defaultFilters();

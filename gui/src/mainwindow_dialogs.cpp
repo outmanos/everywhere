@@ -839,7 +839,7 @@ QString MainWindow::statisticsText() const {
     QStringList lines;
     lines << QStringLiteral("Index");
     lines << QStringLiteral("Service socket:\t%1").arg(m_socketPath.isEmpty() ? QStringLiteral("(default)") : m_socketPath);
-    lines << QStringLiteral("Total item count:\t%1").arg(ok ? QString::number(entries) : QStringLiteral("(%1)").arg(error));
+    lines << QStringLiteral("Total item count:\t%1").arg(ok ? QLocale().toString(entries) : QStringLiteral("(%1)").arg(error));
     lines << QStringLiteral("Index version:\t%1").arg(ok ? QString::number(version) : QString());
     lines << QStringLiteral("File list:\t%1").arg(m_fileListPath.isEmpty() ? QStringLiteral("none") : m_fileListPath);
     lines << QString();
@@ -1183,7 +1183,7 @@ void MainWindow::renameSelected() {
 void MainWindow::deleteSelected(bool permanently) {
     const QStringList paths = actionPaths();
     if (paths.isEmpty()) return;
-    const QString what = paths.size() == 1 ? QFileInfo(paths[0]).fileName() : QStringLiteral("%1 items").arg(paths.size());
+    const QString what = paths.size() == 1 ? QFileInfo(paths[0]).fileName() : QStringLiteral("%L1 items").arg(paths.size());
     const QString question = permanently ? QStringLiteral("Delete %1 permanently? This cannot be undone.").arg(what)
                                          : QStringLiteral("Move %1 to the trash?").arg(what);
     if (QMessageBox::question(this, QStringLiteral("Everywhere"), question, QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
@@ -1993,7 +1993,7 @@ QString MainWindow::applyImport(const Importer::Plan &plan, bool settings, bool 
         for (const Importer::RunItem &r : plan.runs) items.append({ev::encodePath(r.path), r.count, r.filetime});
         QString error;
         const int sent = ev::Client::importRuns(m_socketPath, items, &error);
-        done << (error.isEmpty() ? QStringLiteral("%1 files in the run history").arg(sent) : QStringLiteral("run history failed: %1").arg(error));
+        done << (error.isEmpty() ? QStringLiteral("%L1 files in the run history").arg(sent) : QStringLiteral("run history failed: %1").arg(error));
     }
     if (tabs && !plan.tabs.isEmpty()) {
         saveTabState();
