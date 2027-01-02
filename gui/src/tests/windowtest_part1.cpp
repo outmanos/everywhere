@@ -372,6 +372,43 @@ void section01(WindowTestContext &ctx) {
                 check(Options().dragAction == 2 && sameDrive && otherDrive && !window.dropMoves(one, into, true, true) == false, "and System default, which it is at first, moves on the same drive and copies to another");
                 window.applyOptions(Options::load());
             }
+#ifndef Q_OS_WIN
+            // The close button of a tab, drawn here on Breeze and where the desktop has no style of its own.
+            if (const QString style = QApplication::style()->name().toLower(); style == QLatin1String("fusion") || style == QLatin1String("breeze")) {
+                bool clear = true;
+                for (const bool dark : {false, true}) {
+                    PaneTabBar bar;
+                    QPalette colors = bar.palette();
+                    const QColor ground(dark ? "#202326" : "#eff0f1"), ink(dark ? "#fcfcfc" : "#232629");
+                    for (const auto role : {QPalette::Window, QPalette::Button, QPalette::Base}) colors.setColor(role, ground);
+                    for (const auto role : {QPalette::WindowText, QPalette::ButtonText, QPalette::Text}) colors.setColor(role, ink);
+                    bar.setPalette(colors);
+                    bar.setTabsClosable(true);
+                    bar.addTab(QStringLiteral("a"));
+                    bar.addTab(QStringLiteral("b"));
+                    QWidget *button = bar.tabButton(1, QTabBar::RightSide) ? bar.tabButton(1, QTabBar::RightSide) : bar.tabButton(1, QTabBar::LeftSide);
+                    if (!button) { clear = false; break; }
+                    button->setPalette(colors);
+                    const auto picture = [&](bool under) {
+                        button->setAttribute(Qt::WA_UnderMouse, under);
+                        QImage image(button->sizeHint(), QImage::Format_RGB32);
+                        image.fill(ground);
+                        button->resize(image.size());
+                        button->render(&image, QPoint(), QRegion(), QWidget::RenderFlags());
+                        return image;
+                    };
+                    const QImage still = picture(false), under = picture(true);
+                    const int side = still.width();
+                    // Beside the cross, and in its middle.
+                    const QPoint edge(side / 2, 2), middle(side / 2, side / 2);
+                    const auto apart = [](QColor a, QColor b) { return qAbs(qGray(a.rgb()) - qGray(b.rgb())); };
+                    const bool good = apart(still.pixelColor(middle), ground) > 90 && apart(under.pixelColor(edge), ground) > 20 && apart(under.pixelColor(middle), under.pixelColor(edge)) > 40;
+                    if (!good) std::printf("  close button, dark %d: cross %d, disc %d, cross on it %d\n", dark, apart(still.pixelColor(middle), ground), apart(under.pixelColor(edge), ground), apart(under.pixelColor(middle), under.pixelColor(edge)));
+                    clear = clear && good;
+                }
+                check(clear, "the close button of a tab stands out, also under the mouse, in dark and in light");
+            }
+#endif
             // The other pane's list takes part: a click in it selects there, then the pane takes over with the selection.
             window.splitView(Qt::Horizontal);
             MirrorPane *mirror = window.paneMirror(0);

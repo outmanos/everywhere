@@ -11,6 +11,10 @@
 #include <QDragLeaveEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
+#include <QCommonStyle>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QStyleOption>
 #include <QElapsedTimer>
 #include <QHeaderView>
 #include <QKeyEvent>
@@ -84,6 +88,79 @@ public:
     }
 #endif
 };
+}
+
+#ifndef Q_OS_WIN
+namespace {
+// The red of the desktop's colors for closing and for what went wrong.
+QColor closingRed() {
+    static qint64 of = -1;
+    static QColor red;
+    if (of != QApplication::palette().cacheKey()) {
+        of = QApplication::palette().cacheKey();
+        red = QColor(218, 68, 83);  // Breeze's, in dark and in light
+        const QSettings colors(QStandardPaths::locate(QStandardPaths::GenericConfigLocation, QStringLiteral("kdeglobals")), QSettings::IniFormat);
+        const QStringList rgb = colors.value(QStringLiteral("Colors:Window/ForegroundNegative")).toStringList();
+        if (rgb.size() >= 3) red = QColor(qBound(0, rgb[0].toInt(), 255), qBound(0, rgb[1].toInt(), 255), qBound(0, rgb[2].toInt(), 255));
+    }
+    return red;
+}
+
+// The close button of a tab. Breeze draws it half transparent, where the close button of its windows has the full colors;
+// Fusion, which Qt falls back to where the desktop has no style for it (GNOME), draws an orange box. Both get a cross in the
+// color of the text here, on a disc under the mouse: red as on KDE's windows, or gray as on GNOME's tabs. Any other
+// style draws its own.
+class TabCloseStyle final : public QCommonStyle {
+public:
+    int pixelMetric(PixelMetric metric, const QStyleOption *option, const QWidget *widget) const override { return QApplication::style()->pixelMetric(metric, option, widget); }
+    int styleHint(StyleHint hint, const QStyleOption *option, const QWidget *widget, QStyleHintReturn *data) const override { return QApplication::style()->styleHint(hint, option, widget, data); }
+    void drawPrimitive(PrimitiveElement element, const QStyleOption *option, QPainter *painter, const QWidget *widget) const override {
+        const QString style = QApplication::style()->name();
+        const bool breeze = style.compare(QLatin1String("breeze"), Qt::CaseInsensitive) == 0;
+        if (element != PE_IndicatorTabClose || (!breeze && style.compare(QLatin1String("fusion"), Qt::CaseInsensitive) != 0)) {
+            QApplication::style()->drawPrimitive(element, option, painter, widget);
+            return;
+        }
+        const bool down = option->state & State_Sunken;
+        const bool hover = down || (option->state & (State_Raised | State_MouseOver));
+        const qreal side = qMin(option->rect.width(), option->rect.height());
+        const QPointF middle = QRectF(option->rect).center();
+        QColor ink = option->palette.color(QPalette::WindowText);
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing);
+        if (hover) {
+            QColor disc = breeze ? closingRed() : ink;
+            if (breeze && down) disc = disc.darker(130);
+            if (!breeze) disc.setAlphaF(down ? 0.28 : 0.16);
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(disc);
+            painter->drawEllipse(middle, side / 2, side / 2);
+            if (breeze) ink = option->palette.color(QPalette::Window);
+        } else if (!(option->state & State_Selected)) {
+            ink.setAlphaF(0.75);  // of a tab that is not the current one
+        }
+        const qreal cross = qMin<qreal>(side, 16);
+        painter->setPen(QPen(ink, cross * 0.08, Qt::SolidLine, Qt::RoundCap));
+        const qreal arm = cross * 0.25;
+        painter->drawLine(middle - QPointF(arm, arm), middle + QPointF(arm, arm));
+        painter->drawLine(middle - QPointF(arm, -arm), middle + QPointF(arm, -arm));
+        painter->restore();
+    }
+};
+}  // namespace
+#endif
+
+void PaneTabBar::tabInserted(int index) {
+    QTabBar::tabInserted(index);
+#ifndef Q_OS_WIN
+    static auto *const look = [] {
+        auto *style = new TabCloseStyle;
+        style->setParent(qApp);
+        return style;
+    }();
+    for (const ButtonPosition side : {LeftSide, RightSide})
+        if (QWidget *button = tabButton(index, side); button && qstrcmp(button->metaObject()->className(), "CloseButton") == 0) button->setStyle(look);
+#endif
 }
 
 PaneTabBar::PaneTabBar(QWidget *parent) : QTabBar(parent) {

@@ -33,6 +33,7 @@ signals:
     // Let go at `global`; `grip` is where in the tab it was held.
     void tabDraggedOut(int index, const QPoint &global, const QPoint &grip);
 protected:
+    void tabInserted(int index) override;
     QSize tabSizeHint(int index) const override;
     QSize minimumTabSizeHint(int index) const override;
     void mousePressEvent(QMouseEvent *event) override;
