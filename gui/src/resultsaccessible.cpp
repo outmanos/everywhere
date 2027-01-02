@@ -414,10 +414,13 @@ void Table::dropOver(const QModelIndex &at) {
 void Table::dragMoveEvent(QDragMoveEvent *event) {
     auto *results = qobject_cast<ResultModel *>(model());
     if (results) results->dropInList(true);
+    setDropIndicatorShown(true);  // Qt goes by it to see what is under the files
     QTableView::dragMoveEvent(event);
     const QModelIndex at = indexAt(event->position().toPoint());
     if (results) results->sayDropAction(event, at, this);
     dropOver(event->isAccepted() ? at : QModelIndex());
+    // Qt's frame stays around the last cell that took them while another refuses.
+    setDropIndicatorShown(event->isAccepted());
 }
 
 void Table::dragLeaveEvent(QDragLeaveEvent *event) {

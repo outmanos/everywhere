@@ -321,7 +321,9 @@ void section01(WindowTestContext &ctx) {
                     const QPoint spot(name.right() - 3, name.top() + 3);
                     const QColor plain = at(spot);
                     const bool refused = !over.isAccepted();
-                    check(refused && says(Qt::NoModifier) != Qt::IgnoreAction && at(spot) != plain, "over the Path cell the whole row is marked, and the Name cell takes nothing");
+                    const bool marked = says(Qt::NoModifier) != Qt::IgnoreAction && at(spot) != plain && window.view()->showDropIndicator();
+                    QApplication::sendEvent(window.view()->viewport(), &over);
+                    check(refused && marked && at(spot) == plain && !window.view()->showDropIndicator(), "over the Path cell the whole row is marked; the Name cell takes nothing and leaves no mark");
                     m->dropInList(false);
                     int folder = -1, file = -1;
                     for (int n = 0; n < qMin(200, m->rowCount()); ++n)

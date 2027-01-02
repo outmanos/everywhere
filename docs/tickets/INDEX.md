@@ -2,7 +2,7 @@
 
 Made by `tools/tickets.py index`; do not edit by hand. How tickets work: [README.md](README.md).
 
-open: 20 · continuous: 0 · blocked: 0 · parked: 0 · done: 20 · wontfix: 0
+open: 21 · continuous: 0 · blocked: 0 · parked: 0 · done: 20 · wontfix: 0
 
 ## Open
 
@@ -28,6 +28,7 @@ open: 20 · continuous: 0 · blocked: 0 · parked: 0 · done: 20 · wontfix: 0
 | 484 | [Windows: the window says "0 items" while the drives are read after a start](0484-windows-the-window-says-0-items-while-the-drives-a.md) | window | windows | medium |
 | 489 | [A second start clears the selection](0489-a-second-start-clears-the-selection.md) | window | windows | later |
 | 490 | [A text file dragged from the thumbnails shows a blank page](0490-a-text-file-dragged-from-the-thumbnails-shows-a-bl.md) | window | all | later |
+| 514 | [Windows: one Undo with Explorer](0514-windows-one-undo-with-explorer.md) | window | windows | high |
 
 ## Done
 
@@ -60,8 +61,6 @@ Work that is in, with checks still owed (`tickets.py list --unconfirmed`).
 
 - 469 [Windows: the service follows no link when it looks up a changed path](0469-windows-the-service-follows-no-link-when-it-looks.md) (done)
   - windows: a service started again while the window asks for changes
-- 480 [Dropping files on a row as Everything does](0480-dropping-files-on-a-row-as-everything-does.md) (done)
-  - windows: the drops on a real screen
 - 512 [Windows: a new picture keeps a blank page as its icon](0512-windows-a-new-picture-keeps-a-blank-page-as-icon.md) (done)
   - windows: both kinds of files have their icon after a start
 
