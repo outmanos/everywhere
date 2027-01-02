@@ -140,6 +140,8 @@ public:
     QString statusText() const;
     // Whether the status line shows its text as a problem (red).
     bool statusIsProblem() const;
+    // What an action came to. A problem stays for some seconds, also when the list is read again meanwhile.
+    void sayDone(const QString &text, bool problem);
     int selectedCount() const { return static_cast<int>(selectedRows().size()); }
     // Starts the search. When it finishes, the model's searchFinished is emitted.
     void runSearch();
@@ -649,8 +651,6 @@ private:
     QList<const ev::Row *> selectedRows() const;
     bool hasSelection() const;
     bool rowIsSelected(int row) const;
-    // What an action came to. A problem stays for some seconds, also when the list is read again meanwhile.
-    void sayDone(const QString &text, bool problem);
     QDeadlineTimer m_problemSaid{0};
     void setStatus(const QString &text, bool problem = false);
     void updatePreview();

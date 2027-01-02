@@ -1807,6 +1807,12 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
         m_search->redo();
         return true;
     }
+    // Qt closes the open list for a press beside it, but the second of two quick clicks is a double click.
+    if (m_completer && watched == m_completer->popup() && event->type() == QEvent::MouseButtonDblClick &&
+        !m_completer->popup()->rect().contains(static_cast<QMouseEvent *>(event)->position().toPoint())) {
+        m_completer->popup()->hide();
+        return true;
+    }
     // A press beside the open list closes it, and then reaches what is under the mouse: on the arrow that is all it does.
     if (m_completer && watched == m_completer->popup() && event->type() == QEvent::Hide) m_historyHidden.start();
     if (watched == m_historyArrowButton && m_historyArrowButton && (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonDblClick)) {

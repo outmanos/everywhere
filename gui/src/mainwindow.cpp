@@ -2038,6 +2038,11 @@ bool MainWindow::undo() { return undoAt(static_cast<int>(m_undo.size()) - 1); }
 bool MainWindow::undoAt(int index) {
     if (index < 0 || index >= m_undo.size() || !reachable(pathsOf(m_undo[index]))) return false;
     const UndoStep step = m_undo.takeAt(index);
+    // Where its files went is not known (a name was there already, and Windows asked): nothing is done, and nothing said.
+    if (std::all_of(step.pairs.begin(), step.pairs.end(), [](const auto &pair) { return pair.second.isEmpty(); })) {
+        updateUndoActions();
+        return true;
+    }
     QList<QPair<QString, QString>> back;
     QStringList failed;
     int trashed = 0;
@@ -2051,10 +2056,7 @@ bool MainWindow::undoAt(int index) {
         how.step = within;
         how.originals = &originals;
         bool ok = false;
-        if (to.isEmpty()) {
-            failed << QFileInfo(from).fileName();
-            continue;
-        }
+        if (to.isEmpty()) continue;
         if (step.move) {
             // The place it came from must be free, and is not taken from what came there since.
             ok = Files::taken(to) && Files::move(to, from, &how);
@@ -2140,7 +2142,7 @@ void MainWindow::showUndoHistory() {
         QString action = step.text;
         if (!action.isEmpty()) action[0] = action[0].toUpper();
         for (const auto &[from, to] : step.pairs)
-            entries.append({i, step.when, action, QFileInfo(from).fileName(), QFileInfo(from).absolutePath(), QFileInfo(to).fileName(), to.isEmpty() ? QString() : QFileInfo(to).absolutePath()});
+            if (!to.isEmpty()) entries.append({i, step.when, action, QFileInfo(from).fileName(), QFileInfo(from).absolutePath(), QFileInfo(to).fileName(), QFileInfo(to).absolutePath()});
     }
     UndoHistoryDialog dialog(entries, this);
     if (dialog.exec() != QDialog::Accepted) return;

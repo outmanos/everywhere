@@ -427,9 +427,10 @@ void section01(WindowTestContext &ctx) {
                 while (!until.hasExpired()) QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
                 check(window.statusIsProblem(), "which is said for longer than the list takes to be read again");
                 const int steps = window.undoCount();
+                window.sayDone(QString(), false);
                 window.onFilesTaken({{from, QString()}}, true);
                 window.undo();
-                check(window.undoCount() == steps && QFile::exists(from) && QFile::exists(to), "a drop onto a name that was there cannot be undone, and no older step is in its place");
+                check(window.undoCount() == steps && !window.statusIsProblem() && QFile::exists(from) && QFile::exists(to), "Undo after a drop onto a name that was there does nothing, without a word, and no older step is in its place");
                 QFile::remove(from);
                 QFile::remove(to);
             }
@@ -1586,6 +1587,13 @@ void section13(WindowTestContext &ctx) {
             const bool closed = popup && !popup->isVisible();
             if (button) click();
             check(button && closed && popup->isVisible(), "a click on the history arrow closes the open list, and the next one opens it");
+            // The second of two quick clicks is a double click, and it comes to the open list, beside which it is.
+            if (button && popup->isVisible()) {
+                const QPointF there = button->mapToGlobal(QPointF(button->rect().center()));
+                QMouseEvent quick(QEvent::MouseButtonDblClick, popup->mapFromGlobal(there), there, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                QCoreApplication::sendEvent(popup, &quick);
+            }
+            check(button && !popup->isVisible(), "and so does a quick second click close it");
         }
         if (popup) popup->hide();
         settle([&] { window.setQuery(QString()); });
