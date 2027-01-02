@@ -379,6 +379,20 @@ void section01(WindowTestContext &ctx) {
                 QApplication::sendEvent(window.view()->viewport(), &let);
                 check(let.isAccepted() && let.dropAction() == Qt::TargetMoveAction && waitFor([&] { return dropped; }, 3000), "and where the files came from is not told to remove them");
                 dropped = false;
+                {
+                    // As the button is let go none is held any more: what the last movement said counts.
+                    const QPoint on = window.view()->visualRect(pathCell).center();
+                    QDragEnterEvent enter(on, Qt::CopyAction | Qt::MoveAction, &drop, Qt::RightButton, Qt::NoModifier);
+                    QApplication::sendEvent(window.view()->viewport(), &enter);
+                    QDragMoveEvent move(on, Qt::CopyAction | Qt::MoveAction, &drop, Qt::RightButton, Qt::NoModifier);
+                    QApplication::sendEvent(window.view()->viewport(), &move);
+                    const ev::Row *over = m->row(0);
+                    const QString parent = over ? slashes(ev::decodePath(over->parent())) : QString();
+                    QDropEvent released(on, Qt::CopyAction | Qt::MoveAction, &drop, Qt::NoButton, Qt::NoModifier);
+                    QApplication::sendEvent(window.view()->viewport(), &released);
+                    check(!parent.isEmpty() && released.isAccepted() && waitFor([&] { return dropped; }, 3000) && slashes(droppedFolder) == parent, "a Path cell still takes files for the folder it names after letting go of the right button");
+                    dropped = false;
+                }
             }
             const bool droppedOk = m->dropMimeData(&drop, Qt::CopyAction, -1, -1, pathCell);
             // The folder the drop was made on, read before waiting: the list may refresh meanwhile and

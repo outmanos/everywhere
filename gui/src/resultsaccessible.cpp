@@ -414,8 +414,10 @@ void Table::dropOver(const QModelIndex &at, bool row) {
     viewport()->update();
 }
 
-static ResultModel::DropIn dropIn(const QDropEvent *event) {
-    const bool key = event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier) || event->buttons() & Qt::RightButton;
+ResultModel::DropIn Table::dropIn(const QDropEvent *event) {
+    // As the button is let go none is held any more.
+    if (event->buttons() != Qt::NoButton) m_dropRight = event->buttons() & Qt::RightButton;
+    const bool key = event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier) || m_dropRight;
     return key ? ResultModel::DropIn::ListByKey : ResultModel::DropIn::List;
 }
 

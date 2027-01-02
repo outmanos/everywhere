@@ -1,5 +1,6 @@
 #pragma once
 
+#include "resultmodel.h"
 #include <QMouseEvent>
 #include <QPersistentModelIndex>
 #include <QPixmap>
@@ -66,6 +67,7 @@ protected:
 
 private:
     void dropOver(const QModelIndex &at, bool row = false);
+    ResultModel::DropIn dropIn(const QDropEvent *event);
     // A drag that was called off with the button still down: moving on must not select the rows on the way.
     bool dragEnded(const QMouseEvent *event) {
         if (!(event->buttons() & Qt::LeftButton)) m_dragged = false;
@@ -74,5 +76,6 @@ private:
     bool m_dragged = false;
     QPersistentModelIndex m_dropAt;  // the cell that would take the files that are dragged over it
     bool m_dropRow = false;          // or its whole row, a folder
+    bool m_dropRight = false;        // dragged with the right button
 };
 }  // namespace ResultsAccessible
