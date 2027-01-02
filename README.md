@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://github.com/outmanos/everywhere/releases/latest"><img src="https://img.shields.io/github/v/release/outmanos/everywhere.svg?color=1558d6" alt="release"></a>
   <a href="https://github.com/outmanos/everywhere/actions/workflows/ci.yml"><img src="https://github.com/outmanos/everywhere/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
-  <a href="https://github.com/outmanos/everywhere/actions/workflows/packages.yml"><img src="https://github.com/outmanos/everywhere/actions/workflows/packages.yml/badge.svg" alt="Packages"></a>
+  <a href="https://github.com/outmanos/everywhere/actions/workflows/packages.yml"><img src="https://github.com/outmanos/everywhere/actions/workflows/packages.yml/badge.svg?event=push" alt="Packages"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/outmanos/everywhere.svg" alt="license"></a>
 </p>
 
