@@ -121,10 +121,6 @@ Bug reports, ideas, code, documentation and translations are all welcome. Start 
 
 This is the first project I started from scratch with the help of AI. Effectively "vibecoded". Although I've been a developer professionally for about a decade, I don't have professional experience with Rust. So please keep that in mind while using this piece of software.
 
-## Acknowledgements
-
-Everywhere is an independent, clean-room project inspired by [Everything](https://www.voidtools.com/), created by David Carpenter at voidtools. It contains no Everything code and is not affiliated with or endorsed by voidtools. "Everything" is voidtools' name for its product; Everywhere uses it only to say what it is compatible with. Thank you to voidtools for a tool that set the bar.
-
 ## License
 
 Everywhere is free software under the [GNU GPL](LICENSE), version 3 or later.
