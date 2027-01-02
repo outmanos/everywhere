@@ -2,7 +2,7 @@
 
 Made by `tools/tickets.py index`; do not edit by hand. How tickets work: [README.md](README.md).
 
-open: 22 · continuous: 0 · blocked: 0 · parked: 0 · done: 20 · wontfix: 0
+open: 21 · continuous: 0 · blocked: 0 · parked: 0 · done: 21 · wontfix: 0
 
 ## Open
 
@@ -28,7 +28,6 @@ open: 22 · continuous: 0 · blocked: 0 · parked: 0 · done: 20 · wontfix: 0
 | 484 | [Windows: the window says "0 items" while the drives are read after a start](0484-windows-the-window-says-0-items-while-the-drives-a.md) | window | windows | medium |
 | 489 | [A second start clears the selection](0489-a-second-start-clears-the-selection.md) | window | windows | later |
 | 490 | [A text file dragged from the thumbnails shows a blank page](0490-a-text-file-dragged-from-the-thumbnails-shows-a-bl.md) | window | all | later |
-| 514 | [Windows: one Undo with Explorer](0514-windows-one-undo-with-explorer.md) | window | windows | high |
 | 515 | [The window opens where it was closed](0515-the-window-opens-where-it-was-closed.md) | window | windows | medium |
 
 ## Done
@@ -55,6 +54,7 @@ open: 22 · continuous: 0 · blocked: 0 · parked: 0 · done: 20 · wontfix: 0
 | 511 | [Old results stayed while a new search ran](0511-old-results-stayed-while-a-new-search-ran.md) | window | all |  |
 | 512 | [Windows: a new picture keeps a blank page as its icon](0512-windows-a-new-picture-keeps-a-blank-page-as-icon.md) | window | windows |  |
 | 513 | [A maximized window comes back maximized](0513-a-maximized-window-comes-back-maximized.md) | window | all |  |
+| 514 | [Windows: Undo after a drop, and the history of Explorer](0514-windows-one-undo-with-explorer.md) | window | windows |  |
 
 ## Checks not yet run
 
