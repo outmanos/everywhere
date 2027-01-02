@@ -1309,6 +1309,16 @@ impl Journal {
     }
 
     /// Writes the journal when it changed since the last time.
+    /// Saves it when that was not done for a while (`savefile::due`).
+    #[cfg(windows)]
+    pub(crate) fn save_if_due(&mut self) {
+        if self.dirty
+            && self.file.as_deref().is_some_and(|path| savefile::due(path, Duration::from_secs(300)))
+        {
+            self.save();
+        }
+    }
+
     pub(crate) fn save(&mut self) {
         if !self.dirty {
             return;

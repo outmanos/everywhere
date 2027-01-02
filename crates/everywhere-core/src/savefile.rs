@@ -11,6 +11,7 @@
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const MAGIC: [u8; 8] = *b"EVWSUM\0\0";
 /// What `save` adds to the contents.
@@ -18,6 +19,23 @@ pub const END_LEN: usize = MAGIC.len() + 4;
 
 fn damaged() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "the file is damaged (its checksum does not match)")
+}
+
+/// Whether `path` is to be written again now that something in it changed: all of it is written each time, and something
+/// changes all day. A file is written as often as makes a gigabyte a day, but not sooner than `least` after the last time
+/// and once a day at the least (Everything saves once a day). What a crash loses by that is read from the disk again or is
+/// history; the programs save when they end.
+pub fn due(path: &Path, least: Duration) -> bool {
+    let Ok(file) = path.metadata() else { return true };
+    let wait = wait_after(file.len(), least);
+    // A date in the future says nothing.
+    file.modified().ok().and_then(|at| at.elapsed().ok()).is_none_or(|ago| ago >= wait)
+}
+
+fn wait_after(size: u64, least: Duration) -> Duration {
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+    const A_DAY: u64 = 1 << 30;
+    Duration::from_secs(size.saturating_mul(DAY.as_secs()) / A_DAY).max(least).min(DAY)
 }
 
 /// The file `save` writes before it takes the place of `path`.
@@ -185,6 +203,24 @@ mod tests {
             std::fs::write(&path, old).unwrap();
             assert_eq!((load(&path, 100).unwrap(), all(&path).unwrap()), (old.to_vec(), old.to_vec()));
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_large_file_is_written_seldom() {
+        let minutes = |n: u64| Duration::from_secs(n * 60);
+        assert_eq!(wait_after(1000, minutes(5)), minutes(5));
+        assert_eq!(wait_after(64 << 20, minutes(1)), minutes(90));
+        assert_eq!(wait_after(512 << 20, minutes(5)), minutes(12 * 60));
+        assert_eq!(wait_after(5 << 30, minutes(5)), minutes(24 * 60));
+        let dir = folder("due");
+        let path = dir.join("file");
+        assert!(due(&path, minutes(5)), "there is none yet");
+        save(&path, |out| out.write_all(b"new")).unwrap();
+        assert!(!due(&path, minutes(5)) && due(&path, Duration::ZERO));
+        let old = std::time::SystemTime::now() - minutes(6);
+        File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+        assert!(due(&path, minutes(5)) && !due(&path, minutes(7)));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

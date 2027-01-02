@@ -45,6 +45,38 @@ fn a_damaged_saved_file_is_left_out_and_the_others_are_kept() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// All of a file is written each time and something changes all day: a young file waits, an old one and a save
+/// that was asked for do not.
+#[test]
+fn a_file_saved_a_moment_ago_is_not_written_again_for_every_change() {
+    let (state, dir) = state_for_test(many_files(40), "due");
+    fill(&state, 40);
+    state.save().unwrap();
+    let written = || SAVED.map(|name| std::fs::metadata(dir.join(name)).unwrap().modified().unwrap());
+    let first = written();
+    fill(&state, 40);
+    let path = state.read().index.path_bytes(1);
+    state.apply(&[Change::Remove { path }]);
+    state.save_what_is_due().unwrap();
+    let runs = SAVED.iter().position(|&name| name == Saved::RUNS).unwrap();
+    for (which, (now, then)) in written().into_iter().zip(first).enumerate() {
+        // The run history cannot be made again, and is small.
+        assert!(now == then || which == runs, "{}", SAVED[which]);
+    }
+    let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+    for name in SAVED {
+        std::fs::File::options().write(true).open(dir.join(name)).unwrap().set_modified(old).unwrap();
+    }
+    state.save_what_is_due().unwrap();
+    assert!(written().into_iter().zip(first).filter(|(now, then)| now > then).count() >= 4, "they are due");
+    let second = written();
+    let path = state.read().index.path_bytes(2);
+    state.apply(&[Change::Remove { path }]);
+    state.save().unwrap();
+    assert!(written()[0] > second[0], "and a save that is asked for waits for nothing");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Without a checksum (an older version's file) what is read is not known to be what was written: it may be taken or
 /// refused, but the service starts, and with what it took it can search and save.
 #[test]

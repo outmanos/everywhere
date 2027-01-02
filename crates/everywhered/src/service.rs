@@ -1002,7 +1002,8 @@ pub fn run() -> io::Result<()> {
             };
             match outcome {
                 Ok(()) => {
-                    if let Err(e) = worker.save() {
+                    // A drive that is read again every few minutes is no reason to write all of the index as often.
+                    if let Err(e) = if all { worker.save() } else { worker.save_what_is_due() } {
                         eprintln!("everywhered: could not save {e}");
                     }
                     everywhere_sys::release_freed_memory();
@@ -1174,11 +1175,7 @@ pub fn run() -> io::Result<()> {
                 saver.clear_out_early();
                 continue;
             }
-            if saver.saved.load(Ordering::Acquire) != saver.batches.load(Ordering::Acquire) {
-                if let Err(e) = saver.save() {
-                    eprintln!("everywhered: could not save {e}");
-                }
-            } else if let Err(e) = saver.save_props() {
+            if let Err(e) = saver.save_what_is_due() {
                 eprintln!("everywhered: could not save {e}");
             }
             // What it has when it grew by a fifth, so that the log tells what a long day fills it with.

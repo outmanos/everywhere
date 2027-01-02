@@ -411,6 +411,21 @@ impl State {
         self.save_as_it_is()
     }
 
+    /// What is done now and then while there are changes: each file is written when that is due (`savefile::due`).
+    pub(super) fn save_what_is_due(&self) -> io::Result<()> {
+        let least = Duration::from_secs(60 * SAVE_MINUTES);
+        let changed = self.saved.load(Ordering::Acquire) != self.batches.load(Ordering::Acquire);
+        if changed && savefile::due(&self.index_file, least) {
+            return self.save();
+        }
+        let _saving = lock(&self.save_lock);
+        if self.stopping.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        self.clear_out(|removed, there| removed * 19 > there);
+        self.save_others(&|path| savefile::due(path, least))
+    }
+
     /// Files made and removed by the million would take memory until the next save: what is gone is dropped once there is
     /// more of it than of what is there.
     pub(super) fn clear_out_early(&self) {
@@ -477,12 +492,12 @@ impl State {
         all_saved([("the index", index), ("", self.save_props_inner())])
     }
 
-    pub(super) fn save_props(&self) -> io::Result<()> {
-        let _saving = lock(&self.save_lock);
-        self.save_props_inner()
+    pub(super) fn save_props_inner(&self) -> io::Result<()> {
+        self.save_others(&|_| true)
     }
 
-    pub(super) fn save_props_inner(&self) -> io::Result<()> {
+    /// Writes those of the files beside the index that changed and that `due` says are to be written.
+    fn save_others(&self, due: &dyn Fn(&Path) -> bool) -> io::Result<()> {
         {
             let live = self.read();
             // The saved index leaves the file lists out, so its entries have other numbers than these orders.
@@ -500,11 +515,13 @@ impl State {
             }
         }
         // One that cannot be written does not keep the others from it.
-        let journal = lock(&self.journal).save(&self.journal_file);
+        let journal =
+            if due(&self.journal_file) { lock(&self.journal).save(&self.journal_file) } else { Ok(()) };
         let hashes = {
             let mut cache = lock(&self.content);
-            let saved = if cache.dirty { cache.save(&self.hashes_file) } else { Ok(()) };
-            cache.dirty &= saved.is_err();
+            let written = due(&self.hashes_file);
+            let saved = if cache.dirty && written { cache.save(&self.hashes_file) } else { Ok(()) };
+            cache.dirty &= saved.is_err() || !written;
             saved
         };
         let runs = {
@@ -514,7 +531,7 @@ impl State {
             runs.dirty &= saved.is_err();
             saved
         };
-        let props = if self.props_dirty.swap(false, Ordering::AcqRel) {
+        let props = if due(&self.props_file) && self.props_dirty.swap(false, Ordering::AcqRel) {
             let store = self.props.read().unwrap_or_else(|e| e.into_inner());
             store.save(&self.props_file).inspect_err(|_| self.props_dirty.store(true, Ordering::Release))
         } else {

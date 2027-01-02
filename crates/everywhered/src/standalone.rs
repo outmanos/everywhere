@@ -4166,40 +4166,52 @@ pub(crate) fn run(mode: &str, mut args: impl Iterator<Item = std::ffi::OsString>
         }
         state.rescan();
     }
-    // What the journals changed is kept every half hour and when the window closes: all of the index is written, and a
-    // start after a crash reads the rest from the journals.
+    // What the journals changed is kept when the window closes and now and then (`savefile::due`): all of the index is
+    // written, and a start after a crash reads the rest from the journals.
     {
         let state = Arc::clone(&state);
         std::thread::spawn(move || {
             loop {
-                std::thread::sleep(Duration::from_secs(1800));
-                state.save_index_if_followed();
+                std::thread::sleep(Duration::from_secs(600));
+                if state.cache.as_deref().is_some_and(|path| savefile::due(path, Duration::from_secs(1800))) {
+                    state.save_index_if_followed();
+                }
             }
         });
     }
-    // Media and document properties are read in the background, a batch at a time, and kept every ten minutes (all of
-    // them are written each time) and once there are no more.
+    // Media and document properties are read in the background, a batch at a time. All of them are written each time: every
+    // ten minutes while there are many to read, once they are read, and then now and then.
     {
         let state = Arc::clone(&state);
         std::thread::spawn(move || {
             let mut saved = std::time::Instant::now();
+            // How many times in a row there was more to read.
+            let mut reading = 0u32;
             loop {
                 let more = state.read_properties();
-                if !more || saved.elapsed() > Duration::from_secs(600) {
+                let many = reading >= 100;
+                let due = || {
+                    state
+                        .props_file
+                        .as_deref()
+                        .is_some_and(|path| savefile::due(path, Duration::from_secs(600)))
+                };
+                if if more { saved.elapsed() > Duration::from_secs(600) } else { many || due() } {
                     state.save_properties();
                     saved = std::time::Instant::now();
                 }
+                reading = if more { reading.saturating_add(1) } else { 0 };
                 std::thread::sleep(if more { Duration::from_millis(20) } else { Duration::from_secs(10) });
             }
         });
     }
-    // The journal changes with every live update; all of it is written once a minute, and when the window closes.
+    // The journal changes with every live update; all of it is written now and then, and when the window closes.
     {
         let state = Arc::clone(&state);
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_secs(60));
-                state.save_journal();
+                state.journal.lock().unwrap_or_else(|e| e.into_inner()).save_if_due();
             }
         });
     }
