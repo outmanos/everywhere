@@ -103,6 +103,8 @@ public:
             QProxyStyle::drawControl(element, &plain, painter, widget);
             return;
         }
+        // A background of the row's own fills the cell as well, not a rounded box in it.
+        if (m_flat && element == CE_ItemViewItem && item && item->backgroundBrush.style() != Qt::NoBrush) painter->fillRect(item->rect, item->backgroundBrush);
         QProxyStyle::drawControl(element, option, painter, widget);
     }
     int styleHint(StyleHint hint, const QStyleOption *option, const QWidget *widget, QStyleHintReturn *data) const override {
@@ -119,6 +121,13 @@ public:
 private:
     bool m_flat = false;
 };
+
+// Whether a selected row keeps the color of its text, as ResultStyle draws it.
+bool keepsTextColor(const QWidget *view) {
+    if (!view || view->styleSheet().contains(QLatin1String("selection-background-color"))) return false;
+    const auto *style = dynamic_cast<const ResultStyle *>(view->findChild<QProxyStyle *>(QStringLiteral("resultPolicyStyle"), Qt::FindDirectChildrenOnly));
+    return style && style->flat();
+}
 }
 QColor visibleSelection(QColor selection, const QColor &background) {
     // The accent color is the user's choice, and a dark one can hardly be told from a dark background.
@@ -493,7 +502,8 @@ void HighlightDelegate::paintText(QPainter *painter, const QStyleOptionViewItem 
     line.setLineWidth(1 << 20);
     layout.endLayout();
     painter->save();
-    painter->setPen(opt.palette.color(opt.state & QStyle::State_Selected ? QPalette::HighlightedText : QPalette::Text));
+    const bool highlighted = opt.state & QStyle::State_Selected && !keepsTextColor(opt.widget);
+    painter->setPen(opt.palette.color(highlighted ? QPalette::HighlightedText : QPalette::Text));
     const QPointF at(box.left(), box.top() + (box.height() - line.height()) / 2);
     QRectF clip(box);
     const QString ellipsis(QChar(0x2026));
