@@ -27,6 +27,7 @@
 
 class OptionsDialog;
 namespace ViewTerms { struct Terms; }
+class AppSettings;
 class QAction;
 class QComboBox;
 class QDockWidget;
@@ -404,6 +405,9 @@ public:
     void newWindowWithLayout();
     void buildLayout(const QList<int> &rows, const QList<int> &columnSizes, const QList<QList<int>> &rowSizes);
     // Files dropped on a row of a list: copied or moved into the folder, and the other panes follow.
+    // Brings the window back, from the tray or the taskbar, as it was: a maximized one stays that.
+    void showAgain();
+    void keepSize(AppSettings &settings) const;
     void dropFiles(const QStringList &sources, const QString &folder, bool move) { onFilesDropped(sources, folder, move, true); }
     // For tests: drops reach the signal of the list but do nothing to files.
     void setFileDropsEnabled(bool on) { m_fileDrops = on; }

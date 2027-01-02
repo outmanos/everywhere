@@ -1707,7 +1707,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
         // A program that lives in the tray may never be closed for good (a restart, a sign-out or a crash ends it), so what the
         // window knows is kept now: the search, the size, the columns, the tabs and the panes.
         AppSettings keep;
-        keep.setValue(QStringLiteral("size"), size());
+        keepSize(keep);
         keep.setState(QStringLiteral("headerState"), m_view->horizontalHeader()->saveState());
         keep.setState(QStringLiteral("dockState"), saveState());
         saveTabState();
@@ -1739,7 +1739,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
     }
     AppSettings settings;
     rememberSearch(false);
-    settings.setValue(QStringLiteral("size"), size());
+    keepSize(settings);
     settings.setState(QStringLiteral("headerState"), m_view->horizontalHeader()->saveState());
     settings.setState(QStringLiteral("dockState"), saveState());
     saveTabState();

@@ -1,3 +1,4 @@
+#include "../settingsfile.h"
 #include "i18n.h"
 #include "files.h"
 #include <atomic>
@@ -1571,6 +1572,26 @@ void section57(WindowTestContext &ctx) {
             window.applyCommandLine(state);
             check(maximized && full && minimized && top && !(window.windowFlags() & Qt::WindowStaysOnTopHint),
                   "-maximize, -fullscreen, -minimize, -unminimize, -on-top and their opposites set the window state");
+            {
+                // Hidden in the tray, or minimized, a maximized window comes back as it was, and the next start knows it.
+                const QSize normal = window.size();
+                window.showMaximized();
+                window.hide();
+                window.hotkeyPressed(1);
+                const bool fromTray = window.isVisible() && window.isMaximized();
+                window.showMinimized();
+                window.hotkeyPressed(1);
+                check(fromTray && window.isMaximized() && !window.isMinimized(), "a maximized window comes back from the tray and the taskbar maximized");
+                AppSettings kept;
+                const QVariant sizeBefore = kept.value(QStringLiteral("size")), stateBefore = kept.value(QStringLiteral("maximized"));
+                window.keepSize(kept);
+                check(kept.value(QStringLiteral("maximized")).toBool() && kept.value(QStringLiteral("size")).toSize() == normal, "and is kept with the size it has when it is not");
+                window.showNormal();
+                window.keepSize(kept);
+                check(!kept.value(QStringLiteral("maximized")).toBool() && window.size() == normal, "restored it has that size again");
+                sizeBefore.isValid() ? kept.setValue(QStringLiteral("size"), sizeBefore) : kept.remove(QStringLiteral("size"));
+                stateBefore.isValid() ? kept.setValue(QStringLiteral("maximized"), stateBefore) : kept.remove(QStringLiteral("maximized"));
+            }
             state.actions = {QStringLiteral("focus-results")};
             window.applyCommandLine(state);
             const bool inList = window.focusWidget() == window.view();

@@ -1701,6 +1701,7 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
 
     AppSettings settings;
     resize(settings.value(QStringLiteral("size"), QSize(1080, 680)).toSize());
+    if (settings.value(QStringLiteral("maximized")).toBool()) setWindowState(windowState() | Qt::WindowMaximized);
     // Column widths and order come back as they were left; which columns show is the options' say.
     m_showingColumns = true;
     m_view->horizontalHeader()->restoreState(settings.state(QStringLiteral("headerState")));

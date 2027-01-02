@@ -755,6 +755,18 @@ static void showNativeTrayMenu(QMenu *menu, QWidget *owner) {
 }
 #endif
 
+void MainWindow::showAgain() {
+    setWindowState(windowState() & ~Qt::WindowMinimized);
+    show();
+}
+
+// What the next start opens the window with: whether it was maximized, and its size when it is not.
+void MainWindow::keepSize(AppSettings &settings) const {
+    const bool large = isMaximized() || isFullScreen();
+    settings.setValue(QStringLiteral("size"), large && normalGeometry().isValid() ? normalGeometry().size() : size());
+    settings.setValue(QStringLiteral("maximized"), isMaximized());
+}
+
 void MainWindow::hotkeyPressed(int which) {
     if (which == 2) {
         newWindow();
@@ -765,7 +777,7 @@ void MainWindow::hotkeyPressed(int which) {
         hide();
         return;
     }
-    showNormal();
+    showAgain();
     raise();
     activateWindow();
 }
@@ -775,7 +787,7 @@ void MainWindow::setupTray(bool on) {
         m_trayMenu = new QMenu(this);
         m_trayMenu->setObjectName(QStringLiteral("trayMenu"));
         QAction *show = m_trayMenu->addAction(I18n::text("&Show Window"), this, [this] {
-            showNormal();
+            showAgain();
             raise();
             activateWindow();
         });
@@ -846,7 +858,7 @@ void MainWindow::trayActivated(int reason) {
             hide();
             return;
         }
-        showNormal();
+        showAgain();
         raise();
         activateWindow();
     }

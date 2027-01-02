@@ -225,7 +225,7 @@ void MainWindow::applyActions(const QStringList &actions) {
                 if (!window) continue;
                 if (name == QLatin1String("close-all")) window->close();
                 else if (name == QLatin1String("minimize-all")) window->showMinimized();
-                else window->showNormal();
+                else window->showAgain();
             }
         } else if (name == QLatin1String("maximize") || name == QLatin1String("no-maximize")) {
             state(Qt::WindowMaximized, name == QLatin1String("maximize"));
@@ -473,7 +473,7 @@ void MainWindow::takeRequest(const CommandLine &received) {
     if (going) return;
     show();
     // A launch that minimizes, maximizes or fills the screen has set the state already.
-    if (r.actions.isEmpty()) showNormal();
+    if (r.actions.isEmpty()) showAgain();
     else setWindowState(windowState() & ~(r.actions.contains(QStringLiteral("minimize")) ? Qt::WindowNoState : Qt::WindowMinimized));
     bringToFront(received.activation);
 }

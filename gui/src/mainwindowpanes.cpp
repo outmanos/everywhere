@@ -398,6 +398,7 @@ MainWindow *MainWindow::moveTabToNewWindow(int pane, int tab, const QPoint *mous
     window->m_showingColumns = false;
     window->m_view->horizontalHeader()->setSectionsMovable(true);
     window->showColumns(shown, false);
+    window->setWindowState(window->windowState() & ~Qt::WindowMaximized);
     window->resize(area);
     if (mouse) {
         // The tab stays under the mouse, as far as the screen has room for the top of the window.
