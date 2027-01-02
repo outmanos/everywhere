@@ -776,6 +776,26 @@ void section66(WindowTestContext &ctx) {
                         qPrintable(ascending.value(0)), qPrintable(ascending.value(ascending.size() - 1)));
         check(pathColumn == ResultModel::Path && window.sortColumn() == ResultModel::Path && sorted,
               "a click on a column header sorts by it, and a second click reverses it");
+        {
+            QHeaderView *header = view->horizontalHeader();
+            const auto twice = [&](int x) {
+                const QPointF at(x, header->height() / 2);
+                for (const auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease, QEvent::MouseButtonDblClick, QEvent::MouseButtonRelease}) {
+                    QMouseEvent event(type, at, header->viewport()->mapToGlobal(at), Qt::LeftButton, type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+                    QApplication::sendEvent(header->viewport(), &event);
+                }
+            };
+            const int left = header->sectionViewportPosition(ResultModel::Name), width = header->sectionSize(ResultModel::Name);
+            settle([&] { window.sortBy(ResultModel::Path); });
+            settle([&] { twice(left + width / 2); });
+            const bool both = window.sortColumn() == ResultModel::Name && header->sortIndicatorOrder() == Qt::DescendingOrder;
+            twice(left + width - 1);
+            QCoreApplication::processEvents();
+            check(both && window.sortColumn() == ResultModel::Name && header->sortIndicatorOrder() == Qt::DescendingOrder,
+                  "a double click on a column header is two clicks, and on the line beside it none");
+            header->resizeSection(ResultModel::Name, width);
+            settle([&] { window.sortBy(ResultModel::Path); });
+        }
         // With Shift, the second order: among files of one folder the largest first, then the smallest, and gone with a plain click.
         settle([&] { window.headerClicked(ResultModel::Extension, false); });
         settle([&] { window.headerClicked(ResultModel::Size, true); });

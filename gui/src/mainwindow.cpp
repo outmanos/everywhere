@@ -1593,6 +1593,10 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
 
     connect(header, &QHeaderView::sectionHandleDoubleClicked, m_view, &QTableView::resizeColumnToContents);
     connect(header, &QHeaderView::sectionClicked, this, [this](int column) { headerClicked(column, QGuiApplication::keyboardModifiers() & Qt::ShiftModifier); });
+    // The second of two quick clicks is a click too; Qt tells of it with any button, and beside the headings.
+    connect(header, &QHeaderView::sectionDoubleClicked, this, [this](int column) {
+        if (column >= 0 && !(QGuiApplication::mouseButtons() & (Qt::RightButton | Qt::MiddleButton))) headerClicked(column, QGuiApplication::keyboardModifiers() & Qt::ShiftModifier);
+    });
     // Opening from the Path column can open the folder instead of the file.
     auto activate = [this](const QModelIndex &at) {
         if (m_options.openPathOnPathClick && at.column() == ResultModel::Path) openSelectedFolders();

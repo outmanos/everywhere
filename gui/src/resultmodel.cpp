@@ -3,6 +3,7 @@
 #include "fileicons.h"
 #include "files.h"
 #include "windowsproperties.h"
+#include <QDropEvent>
 #include <QMimeData>
 #include <QUrl>
 
@@ -1393,9 +1394,11 @@ QStringList ResultModel::mimeTypes() const { return {QStringLiteral("text/uri-li
 
 namespace {
 std::atomic_bool g_dragPathAsText{false};
+std::atomic_int g_dropDefault{0};
 }
 
 void ResultModel::setDragPathAsText(bool on) { g_dragPathAsText = on; }
+void ResultModel::setDropDefault(int action) { g_dropDefault = action; }
 
 QPixmap ResultModel::dragPicture(int at, int count, int wait) {
     constexpr int px = 96;
@@ -1473,6 +1476,32 @@ bool ResultModel::canDropMimeData(const QMimeData *data, Qt::DropAction, int, in
     for (const QUrl &u : data->urls())
         if (u.isLocalFile()) return true;
     return false;
+}
+
+void ResultModel::sayDropAction(QDropEvent *event, const QModelIndex &at) const {
+    if (!event->isAccepted() || !at.isValid() || event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)) return;
+    bool moves = g_dropDefault == 0;
+    if (g_dropDefault == 2) {
+#ifdef Q_OS_WIN
+        const ev::Row *target = loadedRow(at.row());
+        if (!target) return;
+        // By the names of the drives: the disk is not asked at each movement of the mouse.
+        const auto drive = [](const QString &path) {
+            const QString plain = QDir::fromNativeSeparators(path);
+            return plain.startsWith(QLatin1String("//")) ? plain.section(QLatin1Char('/'), 0, 3) : plain.left(2);
+        };
+        const QString there = drive(ev::decodePath(target->path));
+        const QList<QUrl> urls = event->mimeData()->urls();
+        moves = std::all_of(urls.begin(), urls.end(), [&](const QUrl &url) { return drive(Files::fromUrl(url)).compare(there, Qt::CaseInsensitive) == 0; });
+#else
+        return;
+#endif
+    }
+    event->setDropAction(moves ? Qt::MoveAction : Qt::CopyAction);
+}
+
+void ResultModel::answerDrop(QDropEvent *event) {
+    if (event->isAccepted() && event->dropAction() == Qt::MoveAction) event->setDropAction(Qt::TargetMoveAction);
 }
 
 bool ResultModel::dropMimeData(const QMimeData *data, Qt::DropAction action, int row, int column, const QModelIndex &parent) {

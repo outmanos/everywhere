@@ -1511,6 +1511,7 @@ void MainWindow::applyOptions(const Options &o) {
     {
         ResultModel::setBackslashPaths(o.backslashPaths && WindowsStandalone::enabled);
         ResultModel::setDragPathAsText(o.dragPathAsText);
+        ResultModel::setDropDefault(o.dragAction);
         if (m_view && m_grid) {
             m_view->viewport()->update();
             m_grid->viewport()->update();

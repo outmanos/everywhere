@@ -20,6 +20,8 @@
 #include "resultcolors.h"
 #include "protocol.h"
 
+class QDropEvent;
+
 class FileIcons;
 
 class ServiceWorker;
@@ -146,6 +148,12 @@ public:
     void setDragColumn(int column) { m_dragColumn = column == Path ? Path : Name; }
     // Options > Results: a drag that starts in the Path column carries the folder paths as text instead of the files.
     static void setDragPathAsText(bool on);
+    // What a drop does when no key is held: 0 moves, 1 copies, 2 moves on the same drive.
+    static void setDropDefault(int action);
+    // What the mouse says a drop on that row would do, as the window then does it (`MainWindow::dropMoves`).
+    void sayDropAction(QDropEvent *event, const QModelIndex &at) const;
+    // After a drop: the files are moved here, so the program they came from must not remove them as if it had copied them.
+    static void answerDrop(QDropEvent *event);
     // How sizes and dates are aligned: 0 with the language's direction, 1 left, 2 right, 3 against the direction.
     static void setAlignment(int size, int date);
     bool canDropMimeData(const QMimeData *data, Qt::DropAction action, int row, int column, const QModelIndex &parent) const override;

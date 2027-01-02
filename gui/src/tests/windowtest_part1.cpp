@@ -25,6 +25,7 @@
 #include <QStyleHints>
 #include <QPalette>
 #include <QKeyEvent>
+#include <QDropEvent>
 #include <QMimeData>
 #include <QComboBox>
 #include <QCompleter>
@@ -295,6 +296,33 @@ void section01(WindowTestContext &ctx) {
             check(m->canDropMimeData(&drop, Qt::CopyAction, -1, -1, i0) && !m->canDropMimeData(&drop, Qt::CopyAction, -1, -1, QModelIndex()), "a drop needs a row to land on");
             const auto slashes = [](const QString &path) { return QDir::cleanPath(QDir::fromNativeSeparators(path)); };  // either slash on Windows
             check(window.view()->viewport()->acceptDrops() && window.grid()->viewport()->acceptDrops(), "files can be dropped on the list and on the thumbnails");
+            {
+                // (Qt passes on a movement only after the files came in.)
+                const auto comesIn = [&](Qt::KeyboardModifiers keys) {
+                    QDragEnterEvent enter(window.view()->visualRect(i0).center(), Qt::CopyAction | Qt::MoveAction, &drop, Qt::LeftButton, keys);
+                    QApplication::sendEvent(window.view()->viewport(), &enter);
+                };
+                const auto says = [&](Qt::KeyboardModifiers keys) {
+                    comesIn(keys);
+                    QDragMoveEvent move(window.view()->visualRect(i0).center(), Qt::CopyAction | Qt::MoveAction, &drop, Qt::LeftButton, keys);
+                    move.ignore();
+                    QApplication::sendEvent(window.view()->viewport(), &move);
+                    return move.isAccepted() ? move.dropAction() : Qt::IgnoreAction;
+                };
+                window.view()->scrollToTop();
+                ResultModel::setDropDefault(0);
+                const bool moves = says(Qt::NoModifier) == Qt::MoveAction && says(Qt::ControlModifier) == Qt::CopyAction;
+                ResultModel::setDropDefault(1);
+                check(moves && says(Qt::NoModifier) == Qt::CopyAction && says(Qt::ShiftModifier) == Qt::MoveAction, "the mouse says whether a drop on a row will move or copy");
+                ResultModel::setDropDefault(Options::load().dragAction);
+                QDropEvent let(window.view()->visualRect(i0).center(), Qt::CopyAction | Qt::MoveAction, &drop, Qt::LeftButton, Qt::ShiftModifier);
+                let.ignore();
+                comesIn(Qt::ShiftModifier);
+                says(Qt::ShiftModifier);
+                QApplication::sendEvent(window.view()->viewport(), &let);
+                check(let.isAccepted() && let.dropAction() == Qt::TargetMoveAction && waitFor([&] { return dropped; }, 3000), "and where the files came from is not told to remove them");
+                dropped = false;
+            }
             const bool droppedOk = m->dropMimeData(&drop, Qt::CopyAction, -1, -1, i0);
             // The folder the drop was made on, read before waiting: the list may refresh meanwhile and
             // put another file in row 0.

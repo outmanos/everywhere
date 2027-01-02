@@ -40,5 +40,7 @@ protected:
         else QTableView::selectionChanged(selected, deselected);
     }
     void startDrag(Qt::DropActions actions) override;
+    void dragMoveEvent(QDragMoveEvent *event) override;
+    void dropEvent(QDropEvent *event) override;
 };
 }  // namespace ResultsAccessible

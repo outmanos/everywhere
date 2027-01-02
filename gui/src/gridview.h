@@ -3,6 +3,7 @@
 #include "resultmodel.h"
 #include "resultsaccessible.h"
 
+#include <QDropEvent>
 #include <QKeyEvent>
 #include <QListView>
 #include <QMouseEvent>
@@ -189,10 +190,14 @@ protected:
     // Without what QListView does for cells that can be moved about.
     void dragMoveEvent(QDragMoveEvent *event) override {
         QAbstractItemView::dragMoveEvent(event);
+        if (const auto *results = qobject_cast<const ResultModel *>(model())) results->sayDropAction(event, indexAt(event->position().toPoint()));
         viewport()->update();
     }
     void dragLeaveEvent(QDragLeaveEvent *event) override { QAbstractItemView::dragLeaveEvent(event); }
-    void dropEvent(QDropEvent *event) override { QAbstractItemView::dropEvent(event); }
+    void dropEvent(QDropEvent *event) override {
+        QAbstractItemView::dropEvent(event);
+        ResultModel::answerDrop(event);
+    }
 
     void mousePressEvent(QMouseEvent *event) override {
         m_bandFrom = {event->position().toPoint().x(), offset() + event->position().toPoint().y()};

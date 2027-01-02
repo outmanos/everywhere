@@ -9,6 +9,7 @@
 #include <QDrag>
 #include <QHeaderView>
 #include <QItemSelectionModel>
+#include <QDropEvent>
 #include <QMimeData>
 #include <QPointer>
 #include <QUrl>
@@ -400,6 +401,16 @@ bool dragByPicture(QAbstractItemView *view, Qt::DropActions actions, const std::
 // A file with a thumbnail is dragged by it, as from the thumbnail view; anything else as Qt does it, by its row.
 void Table::startDrag(Qt::DropActions actions) {
     if (!dragByPicture(this, actions)) QTableView::startDrag(actions);
+}
+
+void Table::dragMoveEvent(QDragMoveEvent *event) {
+    QTableView::dragMoveEvent(event);
+    if (const auto *results = qobject_cast<const ResultModel *>(model())) results->sayDropAction(event, indexAt(event->position().toPoint()));
+}
+
+void Table::dropEvent(QDropEvent *event) {
+    QTableView::dropEvent(event);
+    ResultModel::answerDrop(event);
 }
 
 }  // namespace ResultsAccessible
