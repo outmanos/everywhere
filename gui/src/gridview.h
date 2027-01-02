@@ -7,6 +7,7 @@
 #include <QKeyEvent>
 #include <QListView>
 #include <QMouseEvent>
+#include <QPointer>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QScrollBar>
@@ -35,7 +36,9 @@ public:
     // Dragged by the thumbnail, or by the cell as it is drawn. (QListView would look for the cells in its own layout.)
     void startDrag(Qt::DropActions actions) override {
         ++drags;
+        const QPointer<GridView> alive(this);
         if (!dryDrags) ResultsAccessible::dragByPicture(this, actions, [this] { return cellPicture(); });
+        if (alive) m_dragged = true;
     }
     QPixmap cellPicture() const {
         const QModelIndex index = currentIndex();
@@ -212,10 +215,14 @@ protected:
     }
 
     void mousePressEvent(QMouseEvent *event) override {
+        m_dragged = false;
         m_bandFrom = {event->position().toPoint().x(), offset() + event->position().toPoint().y()};
         QAbstractItemView::mousePressEvent(event);
     }
     void mouseMoveEvent(QMouseEvent *event) override {
+        // A drag that was called off with the button still down: moving on must not select the files on the way.
+        if (!(event->buttons() & Qt::LeftButton)) m_dragged = false;
+        if (m_dragged) return;
         QAbstractItemView::mouseMoveEvent(event);
         if (state() != DragSelectingState) return;
         m_bandTo = {event->position().toPoint().x(), offset() + event->position().toPoint().y()};
@@ -270,6 +277,7 @@ protected:
     }
 
 private:
+    bool m_dragged = false;
     bool folderAt(const QModelIndex &at) const {
         const auto *results = qobject_cast<const ResultModel *>(model());
         return !results || !results->dropFolder(at).isEmpty();

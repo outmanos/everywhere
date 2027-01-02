@@ -511,8 +511,12 @@ void section01(WindowTestContext &ctx) {
         const bool pressed = grid->selectionModel()->selectedRows().size() == 1 && grid->selectionModel()->isRowSelected(2, QModelIndex());
         send(QEvent::MouseMove, picture + QPoint(QApplication::startDragDistance() * 3, QApplication::startDragDistance() * 3), Qt::LeftButton);
         const bool dragged = window.gridDrags() == before + 1;
+        // Called off by Escape, with the button still down.
+        send(QEvent::MouseMove, grid->visualRect(model->index(0, ResultModel::Name)).center(), Qt::LeftButton);
+        const bool kept = grid->selectionModel()->selectedRows().size() == 1 && grid->selectionModel()->isRowSelected(2, QModelIndex());
         send(QEvent::MouseButtonRelease, picture, Qt::NoButton);
         check(pressed && dragged, "in thumbnails a press on a picture that is not selected selects only it, and a move drags it at once");
+        check(kept, "and after a drag that was called off, moving on selects nothing");
         {
             const QImage cell = static_cast<GridView *>(grid)->cellPicture().toImage();
             bool drawn = false;

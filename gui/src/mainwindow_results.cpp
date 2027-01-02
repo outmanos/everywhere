@@ -763,7 +763,10 @@ void MainWindow::showAgain() {
 // What the next start opens the window with: whether it was maximized, and its size when it is not.
 void MainWindow::keepSize(AppSettings &settings) const {
     const bool large = isMaximized() || isFullScreen();
-    settings.setValue(QStringLiteral("size"), large && normalGeometry().isValid() ? normalGeometry().size() : size());
+    const QSize now = large && normalGeometry().isValid() ? normalGeometry().size() : size();
+    // On a scaled screen it comes back a pixel off, and would grow with each start.
+    const QSize off = now - settings.value(QStringLiteral("size")).toSize();
+    if (!large || qAbs(off.width()) > 1 || qAbs(off.height()) > 1) settings.setValue(QStringLiteral("size"), now);
     settings.setValue(QStringLiteral("maximized"), isMaximized());
 }
 

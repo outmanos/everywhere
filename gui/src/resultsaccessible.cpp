@@ -402,7 +402,9 @@ bool dragByPicture(QAbstractItemView *view, Qt::DropActions actions, const std::
 
 // A file with a thumbnail is dragged by it, as from the thumbnail view; anything else as Qt does it, by its row.
 void Table::startDrag(Qt::DropActions actions) {
+    const QPointer<Table> alive(this);
     if (!dragByPicture(this, actions)) QTableView::startDrag(actions);
+    if (alive) m_dragged = true;
 }
 
 void Table::dropOver(const QModelIndex &at) {

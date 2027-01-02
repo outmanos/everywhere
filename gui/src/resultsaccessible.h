@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QMouseEvent>
 #include <QPersistentModelIndex>
 #include <QPixmap>
 #include <QTableView>
@@ -41,6 +42,13 @@ protected:
         else QTableView::selectionChanged(selected, deselected);
     }
     void startDrag(Qt::DropActions actions) override;
+    void mouseMoveEvent(QMouseEvent *event) override {
+        if (!dragEnded(event)) QTableView::mouseMoveEvent(event);
+    }
+    void mousePressEvent(QMouseEvent *event) override {
+        m_dragged = false;
+        QTableView::mousePressEvent(event);
+    }
     void dragMoveEvent(QDragMoveEvent *event) override;
     void dragLeaveEvent(QDragLeaveEvent *event) override;
     void dropEvent(QDropEvent *event) override;
@@ -48,6 +56,12 @@ protected:
 
 private:
     void dropOver(const QModelIndex &at);
+    // A drag that was called off with the button still down: moving on must not select the rows on the way.
+    bool dragEnded(const QMouseEvent *event) {
+        if (!(event->buttons() & Qt::LeftButton)) m_dragged = false;
+        return m_dragged;
+    }
+    bool m_dragged = false;
     QPersistentModelIndex m_dropAt;  // the cell that would take the files that are dragged over it
 };
 }  // namespace ResultsAccessible
