@@ -142,7 +142,7 @@ pub use windows_beneath::{DriveRoot, FolderEntry, list_folder, open_in};
 mod windows_file;
 #[cfg(windows)]
 pub use windows_file::{
-    FileInfo, account_name, file_info, file_owner_sid, hard_link_paths, read_when_idle,
+    FileInfo, account_name, file_info, file_owner_sid, hard_link_paths, read_when_idle, release_freed_memory,
     running_program_paths, shell_type_name, stream_names,
 };
 #[cfg(windows)]

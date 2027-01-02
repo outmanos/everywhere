@@ -497,6 +497,37 @@ pub fn read_when_idle(file: &std::fs::File) {
     }
 }
 
+/// Gives freed memory the heap keeps back to Windows, for after something large was replaced. What Windows cannot do of it is
+/// left: the memory is used again by whatever needs some next.
+pub fn release_freed_memory() {
+    /// `HeapOptimizeResources`: every heap lets go of what it keeps ready (from Windows 8.1 on).
+    const HEAP_OPTIMIZE_RESOURCES: i32 = 3;
+    /// `HEAP_OPTIMIZE_RESOURCES_INFORMATION`, version 1.
+    #[repr(C)]
+    struct Information {
+        version: u32,
+        flags: u32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetProcessHeap() -> *mut c_void;
+        fn HeapCompact(heap: *mut c_void, flags: u32) -> usize;
+        fn HeapSetInformation(heap: *mut c_void, class: i32, info: *const c_void, size: usize) -> i32;
+    }
+    let information = Information { version: 1, flags: 0 };
+    // SAFETY: the heap is the process's own, and both calls lock it; the information is read during the call only, with its
+    // own size, and no heap is named as this class wants it.
+    unsafe {
+        HeapSetInformation(
+            std::ptr::null_mut(),
+            HEAP_OPTIMIZE_RESOURCES,
+            (&raw const information).cast(),
+            size_of::<Information>(),
+        );
+        HeapCompact(GetProcessHeap(), 0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

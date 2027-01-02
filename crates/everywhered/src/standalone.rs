@@ -2095,7 +2095,11 @@ impl FolderIndex {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .take_if(|(since, _)| since.elapsed() >= REPLACED_KEPT);
-            drop(gone);
+            if gone.is_some() {
+                drop(gone);
+                // What the scan took beside the index goes back with it.
+                everywhere_sys::release_freed_memory();
+            }
         });
     }
 
@@ -2293,6 +2297,7 @@ impl FolderIndex {
                     state.usn_dirty.store(true, Ordering::Release);
                 }
             }
+            everywhere_sys::release_freed_memory();
             if state.scan_again.load(Ordering::SeqCst) {
                 state.rescan();
             } else {
@@ -4199,6 +4204,9 @@ pub(crate) fn run(mode: &str, mut args: impl Iterator<Item = std::ffi::OsString>
                 if if more { saved.elapsed() > Duration::from_secs(600) } else { many || due() } {
                     state.save_properties();
                     saved = std::time::Instant::now();
+                    if many {
+                        everywhere_sys::release_freed_memory();
+                    }
                 }
                 reading = if more { reading.saturating_add(1) } else { 0 };
                 std::thread::sleep(if more { Duration::from_millis(20) } else { Duration::from_secs(10) });
