@@ -574,6 +574,11 @@ Options Options::loadFrom(QSettings &s) {
     o.sizeFormat = clamped(s.value(QStringLiteral("sizeFormat")), 0, 3, d.sizeFormat);
     o.dateFormat = clamped(s.value(QStringLiteral("dateFormat")), 0, int(dateFormatNames().size()) - 1, d.dateFormat);
     o.thousands = s.value(QStringLiteral("thousands"), d.thousands).toBool();
+    // Every option is saved, chosen or not: what 1.0.0 saved as its own default becomes the system's way, once.
+    if (!s.contains(QStringLiteral("systemDefaults"))) {
+        if (o.dateFormat == 0) o.dateFormat = d.dateFormat;
+        if (o.dragAction == 0) o.dragAction = d.dragAction;
+    }
     o.showPreview = s.value(QStringLiteral("showPreview"), d.showPreview).toBool();
     o.thumbnailSize = s.contains(QStringLiteral("thumbnailSize")) ? clamped(s.value(QStringLiteral("thumbnailSize")), 0, Options::MaxThumbnail, 0)
                                                                     // before sizes were free: a mode
@@ -785,6 +790,7 @@ void Options::saveTo(QSettings &s) const {
     s.setValue(QStringLiteral("underlineTitles"), underlineTitles);
     s.setValue(QStringLiteral("sizeFormat"), sizeFormat);
     s.setValue(QStringLiteral("dateFormat"), dateFormat);
+    s.setValue(QStringLiteral("systemDefaults"), true);  // see loadFrom
     s.setValue(QStringLiteral("thousands"), thousands);
     s.setValue(QStringLiteral("showPreview"), showPreview);
     s.setValue(QStringLiteral("thumbnailSize"), thumbnailSize);

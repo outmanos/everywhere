@@ -1102,6 +1102,25 @@ void section28(WindowTestContext &ctx) {
                       formatDate(0, QStringLiteral("yyyy")).isEmpty(),
                   "dates follow Everything's letters");
             {
+                // Settings of 1.0.0 have its defaults in them; what is chosen since stays.
+                QTemporaryDir folder;
+                QSettings old(folder.filePath(QStringLiteral("old.conf")), QSettings::IniFormat);
+                old.setValue(QStringLiteral("options/dateFormat"), 0);
+                old.setValue(QStringLiteral("options/dragAction"), 0);
+                Options o = Options::loadFrom(old);
+                const bool moved = o.dateFormat == Options().dateFormat && o.dragAction == Options().dragAction;
+                o.dateFormat = 0;
+                o.dragAction = 0;
+                o.saveTo(old);
+                const Options kept = Options::loadFrom(old);
+                old.remove(QStringLiteral("options/systemDefaults"));
+                old.setValue(QStringLiteral("options/dateFormat"), 2);
+                old.setValue(QStringLiteral("options/dragAction"), 1);
+                const Options chosen = Options::loadFrom(old);
+                check(moved && kept.dateFormat == 0 && kept.dragAction == 0 && chosen.dateFormat == 2 && chosen.dragAction == 1,
+                      "saved defaults of 1.0.0 become the system's way once, and what was chosen stays");
+            }
+            {
                 // Dates and numbers are as the system writes them, until an option says otherwise.
                 const QLocale before;
                 const Options fresh;
