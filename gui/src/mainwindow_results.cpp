@@ -598,6 +598,13 @@ void MainWindow::setStatus(const QString &text, bool problem) {
     }
 }
 
+void MainWindow::sayDone(const QString &text, bool problem) {
+    constexpr int Stays = 5000;
+    setStatus(text, problem);
+    m_problemSaid.setRemainingTime(problem ? Stays : 0);
+    if (problem) QTimer::singleShot(Stays + 50, this, [this] { if (m_problemSaid.hasExpired()) updateSelectionStatus(); });
+}
+
 void MainWindow::checkSettingsFile() {
     const AppSettings settings;
     if (!settings.isWritable()) setStatus(I18n::text("Changed settings are not kept: %1 cannot be written.").arg(settings.fileName()), true);
@@ -658,6 +665,10 @@ void MainWindow::updateSelectionStatus() {
     // The database is still being loaded: there is no number of items yet.
     if (ev::Client::held() && m_resultsKey.isEmpty()) {
         setStatus(I18n::text("Loading..."));
+        updateWindowTitle();
+        return;
+    }
+    if (!m_problemSaid.hasExpired()) {
         updateWindowTitle();
         return;
     }

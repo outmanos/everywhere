@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QElapsedTimer>
+#include <QDeadlineTimer>
 #include <QMainWindow>
 #include <QPointer>
 #include <QSet>
@@ -646,6 +647,9 @@ private:
     QList<const ev::Row *> selectedRows() const;
     bool hasSelection() const;
     bool rowIsSelected(int row) const;
+    // What an action came to. A problem stays for some seconds, also when the list is read again meanwhile.
+    void sayDone(const QString &text, bool problem);
+    QDeadlineTimer m_problemSaid{0};
     void setStatus(const QString &text, bool problem = false);
     void updatePreview();
     void previewIfChanged();

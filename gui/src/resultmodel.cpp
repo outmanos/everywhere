@@ -1506,12 +1506,12 @@ bool ResultModel::dropNatively(QDropEvent *event, const QModelIndex &at, const Q
 #ifdef Q_OS_WIN
     const QString folder = canDropMimeData(event->mimeData(), event->dropAction(), -1, -1, at) ? dropFolder(at) : QString();
     if (folder.isEmpty()) return false;
-    // A name that is there already is left out: what becomes of it is asked, and undoing could take the wrong file.
+    // For a name that is there already Windows asks what to do: where that file went is not known, and it cannot be undone.
     QList<QPair<QString, QString>> pairs;
     for (const QUrl &url : event->mimeData()->urls()) {
         const QString from = url.isLocalFile() ? QDir::cleanPath(Files::fromUrl(url)) : QString();
         const QString to = QDir(folder).filePath(QFileInfo(from).fileName());
-        if (!from.isEmpty() && !Files::taken(to)) pairs.append({from, to});
+        if (!from.isEmpty()) pairs.append({from, Files::taken(to) ? QString() : to});
     }
     const QPointer<ResultModel> alive(this);
     const auto dropped = WindowsClipboard::folderDrop(view->window()->winId(), *event, folder, g_dropDefault);

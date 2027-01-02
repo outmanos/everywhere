@@ -2021,11 +2021,15 @@ void MainWindow::pushUndo(const QString &text, bool move, const QList<QPair<QStr
 void MainWindow::onFilesTaken(const QList<QPair<QString, QString>> &pairs, bool move) {
     pushUndo(move ? QStringLiteral("move") : QStringLiteral("copy"), move, pairs, false);
     m_undo.last().bySystem = true;
+    activeView()->setFocus();  // so that Undo is not the search box's
 }
 
 QStringList MainWindow::pathsOf(const UndoStep &step) {
     QStringList paths;
-    for (const auto &[from, to] : step.pairs) paths << from << to;
+    for (const auto &[from, to] : step.pairs) {
+        paths << from;
+        if (!to.isEmpty()) paths << to;
+    }
     return paths;
 }
 
@@ -2047,6 +2051,10 @@ bool MainWindow::undoAt(int index) {
         how.step = within;
         how.originals = &originals;
         bool ok = false;
+        if (to.isEmpty()) {
+            failed << QFileInfo(from).fileName();
+            continue;
+        }
         if (step.move) {
             // The place it came from must be free, and is not taken from what came there since.
             ok = Files::taken(to) && Files::move(to, from, &how);
@@ -2069,7 +2077,7 @@ bool MainWindow::undoAt(int index) {
     QString text = I18n::text("Undone: %1").arg(back.size());
     if (trashed > 0) text += QStringLiteral("; ") + I18n::text("In the trash, since it was changed: %1").arg(trashed);
     if (!failed.isEmpty()) text += QStringLiteral("; ") + I18n::text("Could not undo: %1").arg(Behavior::few(failed));
-    setStatus(text, !failed.isEmpty());
+    sayDone(text, !failed.isEmpty());
     if (!back.isEmpty()) {
         std::reverse(back.begin(), back.end());
         m_redo.append({step.text, step.move, back, step.when, step.trash, step.began});
@@ -2111,7 +2119,7 @@ bool MainWindow::redo() {
     failed << originals.remove(ending);
     QString text = I18n::text("Redone: %1").arg(made.size());
     if (!failed.isEmpty()) text += QStringLiteral("; ") + I18n::text("Could not redo: %1").arg(Behavior::few(failed));
-    setStatus(text, !failed.isEmpty());
+    sayDone(text, !failed.isEmpty());
     if (!made.isEmpty()) m_undo.append({step.text, step.move, made, QDateTime::currentDateTime(), step.trash, step.move ? QDateTime() : began});
     // Cancelled: the rest can still be done.
     if (i < step.pairs.size()) m_redo.append({step.text, step.move, step.pairs.mid(i), step.when, step.trash, step.began});
@@ -2132,7 +2140,7 @@ void MainWindow::showUndoHistory() {
         QString action = step.text;
         if (!action.isEmpty()) action[0] = action[0].toUpper();
         for (const auto &[from, to] : step.pairs)
-            entries.append({i, step.when, action, QFileInfo(from).fileName(), QFileInfo(from).absolutePath(), QFileInfo(to).fileName(), QFileInfo(to).absolutePath()});
+            entries.append({i, step.when, action, QFileInfo(from).fileName(), QFileInfo(from).absolutePath(), QFileInfo(to).fileName(), to.isEmpty() ? QString() : QFileInfo(to).absolutePath()});
     }
     UndoHistoryDialog dialog(entries, this);
     if (dialog.exec() != QDialog::Accepted) return;

@@ -388,6 +388,13 @@ void section01(WindowTestContext &ctx) {
                 QFile kept(from);
                 check(kept.open(QIODevice::ReadOnly) && kept.readAll() == "new" && QFile::exists(to), "and a file that came to the old place since stays");
                 kept.close();
+                const auto until = QDeadlineTimer(1200);
+                while (!until.hasExpired()) QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+                check(window.statusIsProblem(), "which is said for longer than the list takes to be read again");
+                const int steps = window.undoCount();
+                window.onFilesTaken({{from, QString()}}, true);
+                window.undo();
+                check(window.undoCount() == steps && QFile::exists(from) && QFile::exists(to), "a drop onto a name that was there cannot be undone, and no older step is in its place");
                 QFile::remove(from);
                 QFile::remove(to);
             }

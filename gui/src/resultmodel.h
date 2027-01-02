@@ -254,7 +254,7 @@ signals:
     // Files were dropped on a row: copy (or move) these into this folder.
     // `explicitChoice`: a key (Shift or Ctrl) was held, so move or copy is what the user asked for.
     void filesDropped(const QStringList &sources, const QString &folder, bool move, bool explicitChoice);
-    // The system took them itself: where each one came from and is now.
+    // The system took them itself: where each one came from and is now, empty when that is not known.
     void filesTaken(const QList<QPair<QString, QString>> &pairs, bool move);
     void remoteChanged(bool ok, const QString &error, const QString &host);
     void requestRemote(const EtpConnection &settings);
