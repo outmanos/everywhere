@@ -1,11 +1,12 @@
 ---
 id: 517
 title: The service writes its files to the disk far too often
-status: open
+status: done
 area: service
 platform: all
 opened: 2027-01-02
 priority: high
+closed: 2027-01-02
 ---
 
 Every file the service keeps is written whole, and something on a drive changes all day. In 1.0.1:
@@ -28,7 +29,19 @@ changed a second 30 ms. Properties are read once for each media file, document a
 of a library, 50 KB of an mp3, 200 KB of a PDF, about 40 MB for all of that PC. Everything reads none until it is asked to
 index them. That reading now gives way to other programs on Linux too, as it did on Windows.
 
-To look at still: the reads beside Everything on Windows.
+Beside Everything on Windows (both at the same time, 1,060,000 entries on one NTFS drive, folders read one by one; one run; only
+the new version was measured, the table above is from the code):
+
+| | Everywhere reads | writes | Everything and its service read | write |
+|---|---|---|---|---|
+| The first minute, with the first scan | 164 MB | 93 MB (the index) | 1,060 MB | 97 MB, which is its service handing over the list |
+| The first reading of properties, about 11 minutes | 338 MB | 54 MB (once, at its end) | under 1 MB | under 1 MB |
+| 10 minutes at rest after it | 0 | 0.2 MB | under 1 MB | under 1 MB |
+| 10 minutes with four files written and deleted a second | 0 | 1.9 MB (the journal) | about 1 MB | about 1 MB |
+
+So nothing is read at rest or for changes. What stays above Everything is the first reading of properties, which Everything does
+only when it is asked to index them, and the journal, which is written again as a whole every five minutes while files change.
+
 
 ## Done when
 

@@ -2,7 +2,7 @@
 
 Made by `tools/tickets.py index`; do not edit by hand. How tickets work: [README.md](README.md).
 
-open: 22 · continuous: 0 · blocked: 0 · parked: 0 · done: 22 · wontfix: 0
+open: 21 · continuous: 0 · blocked: 0 · parked: 0 · done: 23 · wontfix: 0
 
 ## Open
 
@@ -22,7 +22,6 @@ open: 22 · continuous: 0 · blocked: 0 · parked: 0 · done: 22 · wontfix: 0
 | 491 | [Lower memory use of the index](0491-lower-memory-use-of-the-index.md) | search | all | medium |
 | 516 | [Searches while typing are slow, and the service takes three times Everything's memory](0516-searches-while-typing-are-slow-and-the-service-tak.md) | search | windows | high |
 | 488 | [Linux: another order of the same search searches again](0488-linux-another-order-of-the-same-search-searches-ag.md) | service | linux | later |
-| 517 | [The service writes its files to the disk far too often](0517-the-service-writes-its-files-to-the-disk-far-too-o.md) | service | all | high |
 | 482 | [Windows: a tag rewritten with the same size and date keeps its old value](0482-windows-a-tag-rewritten-with-the-same-size-and-dat.md) | tags | windows | medium |
 | 492 | [Say what indexed tags cost in memory](0492-say-what-indexed-tags-cost-in-memory.md) | tags | all | later |
 | 495 | [Tests that fail now and then](0495-tests-that-fail-now-and-then.md) | tests | all | medium |
@@ -42,6 +41,7 @@ open: 22 · continuous: 0 · blocked: 0 · parked: 0 · done: 22 · wontfix: 0
 | 504 | [Sorting and selecting in lists of millions](0504-sorting-and-selecting-in-lists-of-millions.md) | search | all |  |
 | 469 | [Windows: the service follows no link when it looks up a changed path](0469-windows-the-service-follows-no-link-when-it-looks.md) | security | windows |  |
 | 497 | [Linux: files put on a stick after it was mounted](0497-linux-files-put-on-a-stick-after-it-was-mounted.md) | service | linux |  |
+| 517 | [The service writes its files to the disk far too often](0517-the-service-writes-its-files-to-the-disk-far-too-o.md) | service | all | high |
 | 507 | [Windows: tags are found in files not read yet, and follow moved folders](0507-windows-tags-are-found-in-files-not-read-yet-and-f.md) | tags | all |  |
 | 480 | [Dropping files on a row as Everything does](0480-dropping-files-on-a-row-as-everything-does.md) | window | all |  |
 | 481 | [Windows: compare the delay of the detail tooltip with Everything](0481-windows-compare-the-delay-of-the-detail-tooltip-wi.md) | window | windows |  |
