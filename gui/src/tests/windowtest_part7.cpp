@@ -936,6 +936,25 @@ void section78(WindowTestContext &ctx) {
         none.beginArray();
         check(kde("Actions", {}).signature() == QLatin1String("a(sss)") && none.atEnd(),
               "with an action to show it in its folder, and nothing for one letter");
+        {
+            QTemporaryDir place(QCoreApplication::applicationDirPath() + QStringLiteral("/launcher-XXXXXX"));
+            QDir(place.path()).mkpath(QStringLiteral(".Trash-1000/files"));
+            // The one wanted is the oldest.
+            const QStringList files{QStringLiteral("a-evqmove evqsteam.txt"), QStringLiteral("xevqmove-xevqsteam.txt"), QStringLiteral(".Trash-1000/files/evqmove evqsteam.txt")};
+            for (int i = 0; i < files.size(); ++i) {
+                QFile file(place.filePath(files[i]));
+                check(file.open(QIODevice::WriteOnly) && file.setFileTime(QDateTime::currentDateTime().addDays(i - 9), QFileDevice::FileModificationTime), "a file for the launcher to find");
+            }
+            QStringList order;
+            for (int i = 0; i < 200 && order.size() < files.size(); ++i) {
+                QThread::msleep(50);
+                order.clear();
+                for (const QString &found : gnome("GetInitialResultSet", {QStringList{QStringLiteral("evqmove"), QStringLiteral("evqsteam")}}).arguments().value(0).toStringList())
+                    for (const QString &file : files)
+                        if (QByteArray::fromPercentEncoding(found.mid(1).toLatin1()) == place.filePath(file).toUtf8()) order << file;
+            }
+            check(order == files, "files whose words start as typed come first, and what is in the trash last");
+        }
         kde("SetActivationToken", {QStringLiteral("token-1")});
         kde("Run", {id, QString()});
         const auto log = [&] {

@@ -9,6 +9,7 @@
 #include <QDBusMetaType>
 #include <QMimeDatabase>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QTimer>
 #include <QUrl>
 #include <QVariantMap>
@@ -66,7 +67,7 @@ constexpr int IdleMinutes = 5;
 struct Found {
     QByteArray path;
     bool isDir = false;
-    int place = 0;  // 0 the whole name, 1 the start of the name, 2 anything else the search finds
+    int place = 0;  // 0 the whole name, 1 the start of the name, 2 words that start as typed, 3 anything else, 4 in the trash
 };
 
 QString urlOf(const QByteArray &path) { return QStringLiteral("file://") + QString::fromLatin1(path.toPercentEncoding("/")); }
@@ -87,14 +88,21 @@ public:
         ev::Client::setLimits(64, 2, 0, 0);
     }
 
-    // The newest files whose name is the text, then those it starts, then what the text finds as a search.
+    // The newest files whose name is the text, then those it starts, those with words that start so, then what the text
+    // finds as a search. What was thrown away comes last.
     QList<Found> find(const QString &typed) {
         const QString text = typed.trimmed();
         QList<Found> out;
         if (text.size() < LeastLetters) return out;
         QStringList searches;
         const bool plain = !text.contains(QLatin1Char('"'));
-        searches << (plain ? QStringLiteral("wfn:\"%1\"").arg(text) : QString()) << (plain ? QStringLiteral("startwith:\"%1\"").arg(text) : QString()) << text;
+        const QString kept = QStringLiteral("!path:\"/Trash/files/\" !path:\"/Trash/info/\" !path:\"/.Trash-\" !path:\"/.Trash/\" ");
+        // Nothing but words: each can be looked for where a word starts. ("move" is also in "steamoverlay".)
+        static const QRegularExpression words(QStringLiteral("^[\\w ]+$"), QRegularExpression::UseUnicodePropertiesOption);
+        const QString starts = words.match(text).hasMatch() ? QStringLiteral("prefix:") + text.split(QLatin1Char(' '), Qt::SkipEmptyParts).join(QLatin1String(" prefix:")) : QString();
+        const bool whole = plain && !text.contains(QLatin1Char('<')) && !text.contains(QLatin1Char('>'));
+        searches << (plain ? kept + QStringLiteral("wfn:\"%1\"").arg(text) : QString()) << (plain ? kept + QStringLiteral("startwith:\"%1\"").arg(text) : QString())
+                 << (starts.isEmpty() ? QString() : kept + starts) << kept + (whole ? QLatin1Char('<') + text + QLatin1Char('>') : text) << text;
         for (int place = 0; place < searches.size() && out.size() < MostResults; ++place) {
             if (searches.at(place).isEmpty()) continue;
             ev::Results results;
@@ -169,7 +177,7 @@ public slots:
             m.text = nameOf(f.path);
             m.icon = iconOf(f.path, f.isDir);
             m.category = f.place == 0 ? 50 : 30;  // KRunner's Moderate and Low: below programs and settings of that name
-            m.relevance = 1.0 - 0.25 * f.place - 0.01 * i;
+            m.relevance = 1.0 - 0.15 * f.place - 0.01 * i;
             m.properties = {{QStringLiteral("subtext"), folderOf(f.path)}, {QStringLiteral("urls"), QStringList{urlOf(f.path)}}};
             out.append(m);
         }
