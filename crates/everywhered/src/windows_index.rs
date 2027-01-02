@@ -517,7 +517,11 @@ fn reply_journal(
                 let changes = crate::usn::changed_paths(&volume, &records);
                 let renames = crate::usn::renames(&volume, &records);
                 if found {
-                    batch.found = crate::windows_watch::changes_of(&changes);
+                    batch.found = crate::windows_watch::changes_without_links(
+                        letter as char,
+                        &changes,
+                        MAX_RECENT_BYTES,
+                    )?;
                     batch.renames = renames;
                 } else {
                     let listable = |path: &Path| crate::standalone::parent_is_listable(path);

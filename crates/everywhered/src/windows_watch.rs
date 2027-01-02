@@ -16,7 +16,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use everywhere_core::{Change, FLAG_DIR, FLAG_SYMLINK, Perm, Stamps, WalkOptions};
-use everywhere_sys::{ADDED, MODIFIED, REMOVED, RENAMED_FROM, RENAMED_TO, RecursiveWatch};
+use everywhere_sys::{
+    ADDED, DriveRoot, MODIFIED, REMOVED, RENAMED_FROM, RENAMED_TO, RecursiveWatch, list_folder, open_in,
+};
 
 use crate::standalone::{FolderIndex, parent_is_listable};
 use crate::usn::Position;
@@ -317,6 +319,95 @@ pub(crate) fn changes_of(paths: &[(bool, PathBuf)]) -> Vec<Change> {
     paths.iter().flat_map(look).collect()
 }
 
+/// The same for a process with more rights than those it answers, the service or an administrator's: no link is followed
+/// anywhere in a path, since an account can turn a folder of its own into one between the change and this look. What is
+/// behind one is gone from where it was. `most` is how many bytes one of them may take in an answer: a folder moved in with
+/// more in it is an error at once.
+pub(crate) fn changes_without_links(
+    letter: char,
+    paths: &[(bool, PathBuf)],
+    most: u64,
+) -> std::io::Result<Vec<Change>> {
+    let drive = DriveRoot::open(letter)?;
+    let mut listable = HashMap::new();
+    let mut out = Vec::new();
+    for (made, path) in paths {
+        let Ok(inside) = path.strip_prefix(format!("{letter}:\\")) else { continue };
+        let mut in_listed = |inside: &Path| {
+            let Some(parent) = inside.parent() else { return true };
+            *listable.entry(parent.to_path_buf()).or_insert_with(|| drive.look(parent, true).is_ok())
+        };
+        match drive.look(inside, false).and_then(|file| file.metadata()) {
+            // As in `changes_for`: a name in a folder that cannot be listed stays as the index has it.
+            Ok(_) if !in_listed(inside) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied && !in_listed(inside) => {}
+            Err(_) => out.push(Change::Remove { path: index_path(path) }),
+            Ok(metadata) => {
+                let whole = *made && metadata.file_attributes() & (0x10 | 0x400) == 0x10;
+                let tree = if whole { tree_without_links(&drive, inside, path, most)? } else { Vec::new() };
+                // `mklink /J` makes a folder and then makes it a junction: taken as it is now.
+                let now = if whole {
+                    drive.look(inside, false).and_then(|file| file.metadata()).ok()
+                } else {
+                    None
+                };
+                let now = now.unwrap_or(metadata);
+                out.push(upsert(path, &now));
+                if now.file_attributes() & 0x400 == 0 {
+                    out.extend(tree);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// All that is in the folder `inside` the drive, whose whole path is `path`, a folder before what is in it.
+fn tree_without_links(
+    drive: &DriveRoot,
+    inside: &Path,
+    path: &Path,
+    most: u64,
+) -> std::io::Result<Vec<Change>> {
+    let mut out = Vec::new();
+    let mut bytes = 0;
+    let Ok(top) = drive.look(inside, true) else { return Ok(out) };
+    let mut folders = vec![(top, index_path(path))];
+    while let Some((folder, path)) = folders.pop() {
+        for entry in list_folder(&folder).unwrap_or_default() {
+            let mut path = path.clone();
+            path.push(b'/');
+            path.extend_from_slice(entry.name.as_encoded_bytes());
+            bytes += path.len() as u64 + 50;
+            if bytes > most {
+                return Err(std::io::Error::other(crate::windows_index::TOO_MANY_CHANGES));
+            }
+            let (directory, link) = (entry.attributes & 0x10 != 0, entry.attributes & 0x400 != 0);
+            if directory
+                && !link
+                && let Ok(below) = open_in(&folder, &entry.name, true)
+            {
+                folders.push((below, path.clone()));
+            }
+            out.push(Change::Upsert {
+                path,
+                size: if directory { 0 } else { entry.size },
+                mtime: entry.written,
+                flags: if directory { FLAG_DIR } else { 0 } | if link { FLAG_SYMLINK } else { 0 },
+                perm: Perm::OPEN,
+                stamps: Stamps {
+                    created: entry.created,
+                    accessed: entry.accessed,
+                    changed: 0,
+                    attrs: entry.attributes,
+                    recent: 0,
+                },
+            });
+        }
+    }
+    Ok(out)
+}
+
 /// What a rescan of `root` finds different from `index`, as changes: entries made, changed (size, date or
 /// attributes) or gone. A folder not in the index is read whole. With `fast`, a folder whose date is the one the index
 /// has is not read again (its own entries are kept as they are), though the folders inside it are still looked at.
@@ -505,6 +596,70 @@ fn slashed(mut path: Vec<u8>) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_service_looks_at_what_changed_and_follows_no_link() {
+        use std::fs;
+        // Its real name: the temporary folder can come with a short one.
+        let base = fs::canonicalize(std::env::temp_dir()).unwrap();
+        let base = base.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
+        let base = PathBuf::from(base).join(format!("everywhere-no-links-{}", std::process::id()));
+        let letter = base.to_string_lossy().chars().next().unwrap().to_ascii_uppercase();
+        let (real, other) = (base.join("real"), base.join("other"));
+        for folder in [&real.join("deep"), &other.join("deep")] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        for file in [real.join("in.txt"), real.join("deep").join("further.txt")] {
+            fs::write(file, b"xyz").unwrap();
+        }
+        for file in [other.join("in.txt"), other.join("secret.txt"), other.join("deep").join("further.txt")] {
+            fs::write(file, b"not to be told").unwrap();
+        }
+        let paths = [
+            (true, real.clone()),
+            (false, real.join("in.txt")),
+            (false, real.join("deep").join("further.txt")),
+        ];
+        let look = |most| changes_without_links(letter, &paths, most);
+        // The time of access moves with each look.
+        let told = |changes: &[Change]| {
+            let one = |change: &Change| match change {
+                Change::Upsert { path, size, mtime, flags, stamps, .. } => (
+                    String::from_utf8_lossy(path).into_owned(),
+                    Some((*size, *mtime, *flags, stamps.created, stamps.attrs)),
+                ),
+                other => (String::from_utf8_lossy(other.path()).into_owned(), None),
+            };
+            let mut all: Vec<_> = changes.iter().map(one).collect();
+            all.sort();
+            all
+        };
+        let found = look(u64::MAX).unwrap();
+        assert_eq!(found.len(), 6, "{found:?}");
+        assert_eq!(told(&found), told(&changes_of(&paths)), "the same as a look by path");
+        assert_eq!(look(200).unwrap_err().to_string(), crate::windows_index::TOO_MANY_CHANGES);
+        // Between the change and the look the folder becomes a junction.
+        fs::remove_dir_all(&real).unwrap();
+        let made =
+            std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).args([&real, &other]).output();
+        assert!(made.unwrap().status.success());
+        assert!(fs::read(real.join("secret.txt")).is_ok(), "the junction leads there");
+        let found = told(&look(u64::MAX).unwrap());
+        let state = |path: &Path| {
+            let path = path.to_string_lossy().replace('\\', "/");
+            found
+                .iter()
+                .filter(|(at, _)| *at == path)
+                .map(|(_, state)| state.map(|s| s.2))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(found.len(), 3, "nothing behind it: {found:?}");
+        assert_eq!(state(&real), [Some(FLAG_DIR | FLAG_SYMLINK)]);
+        assert_eq!(state(&real.join("in.txt")), [None]);
+        assert_eq!(state(&real.join("deep").join("further.txt")), [None]);
+        fs::remove_dir(&real).unwrap();
+        fs::remove_dir_all(&base).unwrap();
+    }
 
     #[test]
     fn lost_changes_are_made_up_for_ever_less_often() {

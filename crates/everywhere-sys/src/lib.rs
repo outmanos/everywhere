@@ -135,6 +135,10 @@ pub use windows_index::{
     index_service_stopping, install_index_service, run_index_service, uninstall_index_service, volume_roots,
 };
 #[cfg(windows)]
+mod windows_beneath;
+#[cfg(windows)]
+pub use windows_beneath::{DriveRoot, FolderEntry, list_folder, open_in};
+#[cfg(windows)]
 mod windows_file;
 #[cfg(windows)]
 pub use windows_file::{
