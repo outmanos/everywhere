@@ -48,6 +48,13 @@ QImage fromShell(const QString &path, int px) {
     const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     const QString native = QDir::toNativeSeparators(path);
     SHFILEINFOW info = {};
+    // Of two threads that ask for the first icon of the program at once, Windows gives one nothing: that one is asked for
+    // alone, of no disk.
+    [[maybe_unused]] static const bool first = [] {
+        SHFILEINFOW unknown = {};
+        if (SHGetFileInfoW(L"a", FILE_ATTRIBUTE_NORMAL, &unknown, sizeof unknown, SHGFI_USEFILEATTRIBUTES | SHGFI_ICON) && unknown.hIcon) DestroyIcon(unknown.hIcon);
+        return true;
+    }();
     QImage image;
     // Only a name: the icon of its type is meant, and there is no such file to look for.
     const bool type = QDir::isRelativePath(path);
