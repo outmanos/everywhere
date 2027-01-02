@@ -1,11 +1,12 @@
 ---
 id: 496
 title: Wiki and site changes that go out with 1.0.1
-status: open
+status: done
 area: release
 platform: all
 opened: 2027-01-01
 priority: high
+closed: 2027-01-02
 ---
 
 - Installing on Arch with one command, on the site and in the wiki: it needs the PKGBUILD of the release.

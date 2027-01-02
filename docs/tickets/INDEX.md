@@ -2,7 +2,7 @@
 
 Made by `tools/tickets.py index`; do not edit by hand. How tickets work: [README.md](README.md).
 
-open: 21 · continuous: 0 · blocked: 0 · parked: 0 · done: 21 · wontfix: 0
+open: 20 · continuous: 0 · blocked: 0 · parked: 0 · done: 22 · wontfix: 0
 
 ## Open
 
@@ -15,7 +15,6 @@ open: 21 · continuous: 0 · blocked: 0 · parked: 0 · done: 21 · wontfix: 0
 | 479 | [A package for NixOS](0479-a-package-for-nixos.md) | packaging | linux | later |
 | 470 | [Windows: Everywhere in winget](0470-windows-everywhere-in-winget.md) | release | windows | medium |
 | 471 | [Windows: update from the window](0471-windows-update-from-the-window.md) | release | windows | medium |
-| 496 | [Wiki and site changes that go out with 1.0.1](0496-wiki-and-site-changes-that-go-out-with-1-0-1.md) | release | all | high |
 | 468 | [Faster: listing every match with es, contents, and broad searches](0468-faster-listing-every-match-with-es-contents-and-br.md) | search | all | medium |
 | 485 | [Windows: the first sort by Path is slow](0485-windows-the-first-sort-by-path-is-slow.md) | search | windows | later |
 | 486 | [The first sort by extension takes over a second](0486-the-first-sort-by-extension-takes-over-a-second.md) | search | windows | later |
@@ -37,6 +36,7 @@ open: 21 · continuous: 0 · blocked: 0 · parked: 0 · done: 21 · wontfix: 0
 | 501 | [The search of the desktop shows the trash last](0501-the-search-of-the-desktop-shows-the-trash-last.md) | desktop | linux |  |
 | 509 | [Windows: "Search Everywhere..." in the context menu of folders](0509-windows-search-everywhere-in-the-context-menu-of-f.md) | desktop | windows |  |
 | 510 | [Arch Linux: install with one command](0510-arch-linux-install-with-one-command.md) | packaging | linux |  |
+| 496 | [Wiki and site changes that go out with 1.0.1](0496-wiki-and-site-changes-that-go-out-with-1-0-1.md) | release | all | high |
 | 504 | [Sorting and selecting in lists of millions](0504-sorting-and-selecting-in-lists-of-millions.md) | search | all |  |
 | 469 | [Windows: the service follows no link when it looks up a changed path](0469-windows-the-service-follows-no-link-when-it-looks.md) | security | windows |  |
 | 497 | [Linux: files put on a stick after it was mounted](0497-linux-files-put-on-a-stick-after-it-was-mounted.md) | service | linux |  |
