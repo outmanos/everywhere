@@ -6,6 +6,8 @@ Contributions to code, documentation, and translations are welcome. Please follo
 
 Use GitHub Issues for bugs and feature requests. Search open and closed issues first. [Everywhere issue tracker](https://github.com/outmanos/everywhere/issues)
 
+What is planned or was done is in [docs/tickets](docs/tickets/README.md), a file for each. GitHub Issues remain the place for reports and requests.
+
 Report security issues privately to the maintainer. [Maintainer’s GitHub profile](https://github.com/outmanos)
 
 ## Bug reports
