@@ -2,7 +2,7 @@
 
 Made by `tools/tickets.py index`; do not edit by hand. How tickets work: [README.md](README.md).
 
-open: 20 · continuous: 0 · blocked: 0 · parked: 0 · done: 22 · wontfix: 0
+open: 21 · continuous: 0 · blocked: 0 · parked: 0 · done: 22 · wontfix: 0
 
 ## Open
 
@@ -20,6 +20,7 @@ open: 20 · continuous: 0 · blocked: 0 · parked: 0 · done: 22 · wontfix: 0
 | 486 | [The first sort by extension takes over a second](0486-the-first-sort-by-extension-takes-over-a-second.md) | search | windows | later |
 | 487 | [Windows: the first search some seconds after the start can wait](0487-windows-the-first-search-some-seconds-after-the-st.md) | search | windows | later |
 | 491 | [Lower memory use of the index](0491-lower-memory-use-of-the-index.md) | search | all | medium |
+| 516 | [Searches while typing are slow, and the service takes three times Everything's memory](0516-searches-while-typing-are-slow-and-the-service-tak.md) | search | windows | high |
 | 488 | [Linux: another order of the same search searches again](0488-linux-another-order-of-the-same-search-searches-ag.md) | service | linux | later |
 | 482 | [Windows: a tag rewritten with the same size and date keeps its old value](0482-windows-a-tag-rewritten-with-the-same-size-and-dat.md) | tags | windows | medium |
 | 492 | [Say what indexed tags cost in memory](0492-say-what-indexed-tags-cost-in-memory.md) | tags | all | later |
