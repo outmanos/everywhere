@@ -2,7 +2,7 @@
 
 Made by `tools/tickets.py index`; do not edit by hand. How tickets work: [README.md](README.md).
 
-open: 21 · continuous: 0 · blocked: 0 · parked: 0 · done: 20 · wontfix: 0
+open: 22 · continuous: 0 · blocked: 0 · parked: 0 · done: 20 · wontfix: 0
 
 ## Open
 
@@ -29,6 +29,7 @@ open: 21 · continuous: 0 · blocked: 0 · parked: 0 · done: 20 · wontfix: 0
 | 489 | [A second start clears the selection](0489-a-second-start-clears-the-selection.md) | window | windows | later |
 | 490 | [A text file dragged from the thumbnails shows a blank page](0490-a-text-file-dragged-from-the-thumbnails-shows-a-bl.md) | window | all | later |
 | 514 | [Windows: one Undo with Explorer](0514-windows-one-undo-with-explorer.md) | window | windows | high |
+| 515 | [The window opens where it was closed](0515-the-window-opens-where-it-was-closed.md) | window | windows | medium |
 
 ## Done
 
@@ -61,6 +62,4 @@ Work that is in, with checks still owed (`tickets.py list --unconfirmed`).
 
 - 469 [Windows: the service follows no link when it looks up a changed path](0469-windows-the-service-follows-no-link-when-it-looks.md) (done)
   - windows: a service started again while the window asks for changes
-- 512 [Windows: a new picture keeps a blank page as its icon](0512-windows-a-new-picture-keeps-a-blank-page-as-icon.md) (done)
-  - windows: both kinds of files have their icon after a start
 

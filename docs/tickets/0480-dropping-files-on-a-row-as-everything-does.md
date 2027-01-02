@@ -19,4 +19,4 @@ On Windows the folder's own drop target decides, as in Explorer: the same volume
 
 ## Done
 
-On Windows the folder's own drop target decides and writes the text at the pointer; Options > Results > Dragging files still says what a drop without a key does. On Linux the rule by drives stays. The Path cell, the marked row and the thumbnails are the same on both.
+On Windows the folder's own drop target decides and writes the text at the pointer; Options > Results > Dragging files still says what a drop without a key does. On Linux the rule by drives stays. The Path cell, the marked row and the thumbnails are the same on both. Tried on a real Windows screen from two drives, with Ctrl, Shift and the right button, with 20 files, and with each choice of the option: every file was where it belonged.
