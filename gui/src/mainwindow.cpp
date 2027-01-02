@@ -786,7 +786,8 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
     }, QStringLiteral("results/thumbnails"));
     const auto dismissResultTips = [this] { Tooltips::dismiss(m_view->viewport()); Tooltips::dismiss(m_grid->viewport()); };
     connect(m_model, &QAbstractItemModel::modelReset, this, dismissResultTips);
-    connect(m_model, &QAbstractItemModel::dataChanged, this, dismissResultTips);
+    // (Thumbnails come in and files change all the time.)
+    connect(m_model, &QAbstractItemModel::dataChanged, this, [this] { Tooltips::refresh(m_view->viewport()); Tooltips::refresh(m_grid->viewport()); });
     connect(m_view->horizontalHeader(), &QHeaderView::sectionResized, this, dismissResultTips);
     for (QAbstractItemView *resultView : {static_cast<QAbstractItemView *>(m_view), static_cast<QAbstractItemView *>(m_grid)}) {
         connect(resultView->horizontalScrollBar(), &QScrollBar::valueChanged, this, dismissResultTips);

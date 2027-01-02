@@ -507,6 +507,29 @@ void section39(WindowTestContext &ctx) {
         dynamicText = QStringLiteral("second dynamic cell"); hover(&second); reshow.start();
         check(until(showing(dynamicText), 3000) && reshow.elapsed() < 380, "moving to a changed value within one viewport uses the reshow delay");
         Tooltips::dismiss(&second); check(!QToolTip::isVisible(), "a model or viewport change can dismiss stale dynamic help immediately");
+        {
+            // While the list changes under it and the hand trembles, a tooltip still comes in time.
+            dynamicText = QStringLiteral("a resting pointer");
+            QEvent away(QEvent::Leave); QApplication::sendEvent(&first, &away); wait(50);
+            QElapsedTimer rest; rest.start();
+            int moves = 0;
+            while (!showing(dynamicText)() && rest.elapsed() < 3000) {
+                const QPointF at(second.rect().center() + QPoint(++moves % 2, 0));
+                QMouseEvent move(QEvent::MouseMove, at, second.mapToGlobal(at), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(&second, &move);
+                Tooltips::refresh(&second);
+                wait(40);
+            }
+            check(moves > 3 && rest.elapsed() < 1500, "neither a trembling hand nor changes of the list hold a tooltip back");
+            dynamicText = QStringLiteral("the changed file"); Tooltips::refresh(&second);
+            check(until(showing(dynamicText), 1000), "a tooltip that is shown says what changed");
+            Tooltips::dismiss(&second);
+            const QChar may(0x200b), never(0x2060);
+            check(Tooltips::breakable(QStringLiteral("a.txt\nPath: E:\\foo\\bar\nDate: 02/01/2027")) ==
+                          QStringLiteral("a.txt\nPath: E:") + never + QStringLiteral("\\foo\\") + may + QStringLiteral("bar\nDate: 02/01/2027") &&
+                      Tooltips::breakable(QStringLiteral("/home/a\\b/c")) == QStringLiteral("/home/") + may + QStringLiteral("a\\b/") + may + QStringLiteral("c"),
+                  "a long path goes on in the next line after a separator, never after the drive");
+        }
         dynamicText.clear(); hover(&second); wait(600); check(!QToolTip::isVisible(), "an empty dynamic result has no popup");
         first.setEnabled(true);
         Tooltips::set(&first, QStringLiteral("option help"), QStringLiteral("options/test"), 0, slow);

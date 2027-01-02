@@ -28,5 +28,9 @@ void dynamic(QWidget *widget, std::function<QString(const QPoint &)> text, const
 // What a tooltip Qt shows by itself is given: Qt would read a text that looks like HTML as HTML.
 QString plain(const QString &text);
 void dismiss(QWidget *widget);
+// What the widget shows may have changed: its tooltip says the new, and one that is waited for still comes in time.
+void refresh(QWidget *widget);
+// Where a long path may go on in the next line: after a separator, and not between a drive and its folders.
+QString breakable(const QString &text);
 void option(QWidget *widget, const QString &key);
 }

@@ -6,6 +6,7 @@
 #include <QHelpEvent>
 #include <QMouseEvent>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QTimer>
 #include <QToolTip>
 #include <QWidget>
@@ -34,6 +35,14 @@ public:
         connect(widget, &QObject::destroyed, this, [this, widget] { m_providers.remove(widget); });
     }
     void dismiss(QWidget *widget) { if (m_widget == widget) clear(); }
+    void refresh(QWidget *widget) {
+        if (m_widget != widget) return;
+        const QString text = textFor(widget, m_position);
+        if (text.isEmpty()) { clear(); return; }
+        if (text == m_text) return;
+        m_text = text;
+        if (m_shown && QToolTip::isVisible()) show();
+    }
     void configure(Preferences preferences) {
         clear(); m_preferences = preferences;
         QFont font = QApplication::font();
@@ -131,13 +140,18 @@ private:
             m_delay = reshow ? (m_preferences.reshow > 0 ? m_preferences.reshow : widget->property("tooltipReshowMs").toInt()) : initial(widget);
         }
         m_position = position;
-        if (!m_shown) m_timer.start(m_delay);
+        // A hand is never quite still: only a real move on the same item starts the wait again.
+        if (!m_shown && (!m_timer.isActive() || (position - m_from).manhattanLength() > 4)) {
+            m_from = position;
+            m_timer.start(m_delay);
+        }
     }
     void show() {
         if (!m_widget || !m_widget->isVisible() || !m_widget->isEnabled() || !allowed(m_widget)) { clear(); return; }
         m_text = textFor(m_widget, m_position);
         if (m_text.isEmpty()) { clear(); return; }
-        const QString formatted = html(m_text);
+        const bool result = m_widget->property("canonicalTooltipKey").toString().startsWith(QLatin1String("results/"));
+        const QString formatted = html(result ? breakable(m_text) : m_text);
         QToolTip::showText(m_position, formatted, m_widget, m_widget->rect(), m_preferences.duration > 0 ? m_preferences.duration : m_widget->toolTipDuration());
         // Keep a guarded public QWidget handle so input cancellation has no delayed-hide grace period.
         // The popup with this text, which may not be visible yet while Windows fades it in.
@@ -147,7 +161,7 @@ private:
                     m_popup = window;
                     label->setFont(m_font.value_or(QFont()));
                     colors(label);
-                    if (m_widget->property("canonicalTooltipKey").toString().startsWith(QLatin1String("results/"))) resultLayout(label);
+                    if (result) resultLayout(label);
                     break;
                 }
         m_shown = true;
@@ -192,7 +206,7 @@ private:
     QPalette m_systemPalette;
     QPointer<QWidget> m_widget, m_popup;
     QTimer m_timer;
-    QPoint m_position;
+    QPoint m_position, m_from;  // the pointer, and where it was when the wait began
     QString m_text;
     QMap<QWidget *, std::function<QString(const QPoint &)>> m_providers;
     Preferences m_preferences;
@@ -230,6 +244,26 @@ void dynamic(QWidget *widget, std::function<QString(const QPoint &)> text, const
     controller()->provider(widget, std::move(text));
 }
 void dismiss(QWidget *widget) { controller()->dismiss(widget); }
+void refresh(QWidget *widget) { controller()->refresh(widget); }
+QString breakable(const QString &text) {
+    static const QRegularExpression path(QStringLiteral("^(?:[^/\\\\]*: )?(?:/|([A-Za-z]:)?[\\\\/]|\\\\\\\\)"));
+    QStringList lines = text.split(QLatin1Char('\n'));
+    for (QString &line : lines) {
+        const auto match = path.match(line);
+        if (!match.hasMatch()) continue;
+        const bool windows = line.at(match.capturedEnd() - 1) == QLatin1Char('\\') || !match.captured(1).isEmpty();
+        QString out;
+        for (qsizetype i = 0; i < line.size(); ++i) {
+            const QChar c = line.at(i);
+            out += c;
+            if (i + 1 == match.capturedEnd(1)) out += QChar(0x2060);  // no break after the drive
+            const bool separator = c == QLatin1Char('/') || (windows && c == QLatin1Char('\\'));
+            if (separator && i + 1 < line.size() && i + 1 > match.capturedEnd()) out += QChar(0x200b);  // one may be here
+        }
+        line = out;
+    }
+    return lines.join(QLatin1Char('\n'));
+}
 void configure(Preferences preferences) { controller()->configure(preferences); }
 bool detailedAt(int mode, bool thumbnails, bool icon, bool text, bool nameColumn) {
     if (mode <= 0 || mode > 4) return false;
