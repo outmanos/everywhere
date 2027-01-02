@@ -1825,6 +1825,19 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
         if (mouse->button() == Qt::LeftButton)
             m_model->setDragColumn(watched == m_view->viewport() ? m_view->indexAt(mouse->position().toPoint()).column() : ResultModel::Name);
     }
+#ifdef Q_OS_WIN
+    // Qt takes two clicks five pixels apart for a double click, Windows only two.
+    if (inListViewport && event->type() == QEvent::MouseButtonPress) m_pressedAt = static_cast<QMouseEvent *>(event)->globalPosition();
+    if (inListViewport && event->type() == QEvent::MouseButtonDblClick) {
+        const auto *mouse = static_cast<QMouseEvent *>(event);
+        const QPointF off = (mouse->globalPosition() - m_pressedAt) * devicePixelRatioF();
+        if (qAbs(off.x()) * 2 > GetSystemMetrics(SM_CXDOUBLECLK) || qAbs(off.y()) * 2 > GetSystemMetrics(SM_CYDOUBLECLK)) {
+            QMouseEvent press(QEvent::MouseButtonPress, mouse->position(), mouse->globalPosition(), mouse->button(), mouse->buttons(), mouse->modifiers(), mouse->pointingDevice());
+            QCoreApplication::sendEvent(watched, &press);
+            return true;
+        }
+    }
+#endif
     if (inListViewport && event->type() == QEvent::MouseButtonDblClick) {
         // Alt and a double click are for Properties, as in Explorer.
         const auto *mouse = static_cast<QMouseEvent *>(event);

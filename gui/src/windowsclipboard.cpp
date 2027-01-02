@@ -9,6 +9,7 @@
 #include <QDropEvent>
 #include <QGuiApplication>
 #include <QMimeData>
+#include <QScopedValueRollback>
 #include <QWindowsMimeConverter>
 
 #include <windows.h>
@@ -349,6 +350,9 @@ struct {
     IDropTarget *target = nullptr;
     Qt::DropAction meant = Qt::IgnoreAction;
 } g_over;
+// While a folder takes files it can ask something, and the drag goes on meanwhile when they are dragged from here: it must not
+// drop them once more.
+static bool g_dropping = false;
 
 static IDropTarget *dropTargetOf(HWND window, const QString &folder) {
     if (!SlowReads::silent({folder}).isEmpty()) return nullptr;
@@ -409,6 +413,7 @@ void folderLeave() {
 
 std::optional<Qt::DropAction> folderOver(quintptr window, const QDropEvent &event, const QString &folder, int preferred) {
     if (!onScreen()) return {};
+    if (g_dropping) return Qt::IgnoreAction;
     [[maybe_unused]] static const auto *format = new DataObjectFormat;
     const QByteArray address = event.mimeData()->data(QLatin1String(DataObjectFormat::Name));
     IDataObject *data = nullptr;
@@ -432,11 +437,13 @@ std::optional<Qt::DropAction> folderOver(quintptr window, const QDropEvent &even
 }
 
 std::optional<Dropped> folderDrop(quintptr window, const QDropEvent &event, const QString &folder, int preferred) {
+    if (g_dropping) return Dropped{Qt::IgnoreAction, Qt::IgnoreAction};
     // As the last movement left it, or the folder was not asked yet.
     if ((!g_over.target || g_over.path != folder) && !folderOver(window, event, folder, preferred)) return {};
     // Out of the way first: a menu or a question of the folder lets other events in.
     const auto over = std::exchange(g_over, {});
     DWORD effect = effectsOf(event, preferred);
+    const QScopedValueRollback dropping(g_dropping, true);
     const HRESULT result = over.target->Drop(over.data, keysOf(event) & ~DWORD(MK_LBUTTON | MK_RBUTTON), pointer(), &effect);
     over.target->Release();
     over.data->Release();

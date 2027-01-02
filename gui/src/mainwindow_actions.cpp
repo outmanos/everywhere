@@ -665,10 +665,33 @@ void MainWindow::runHistoryDialog(bool organize) {
     }
 }
 
-// The mouse in the details view, as in Everything: a press on a row that is not selected and a move selects the rows passed; a press on a row
-// that already is selected (select, let go, press again) and a move drags the files; a press on empty space draws a rectangle that selects
-// the rows it touches, as in the thumbnail view. (Qt starts a file drag from a press on any row at once, so drag-select needs drag off for
-// a press on a row that is not selected.)
+// Whether the icon or the text of a cell is there, or a few pixels beside it.
+bool MainWindow::onContents(const QPoint &at) const {
+    const QModelIndex index = m_view->indexAt(at);
+    const auto *delegate = qobject_cast<const QStyledItemDelegate *>(m_view->itemDelegateForIndex(index));
+    const auto *results = dynamic_cast<const Behavior::ResultDelegate *>(delegate);
+    if (!index.isValid() || !results) return false;
+    QStyleOptionViewItem option;
+    option.initFrom(m_view->viewport());
+    option.widget = m_view;
+    option.rect = m_view->visualRect(index);
+    option.decorationSize = m_view->iconSize();
+    if (!option.decorationSize.isValid()) {
+        const int extent = m_view->style()->pixelMetric(QStyle::PM_SmallIconSize, nullptr, m_view);
+        option.decorationSize = QSize(extent, extent);
+    }
+    option.displayAlignment = Qt::AlignLeft | Qt::AlignVCenter;
+    const auto near = [&](bool icon) {
+        const QRect rect = results->contentRect(option, index, icon);
+        return at.x() >= rect.left() - 4 && at.x() <= rect.right() + 4;
+    };
+    return (index.column() == ResultModel::Name && near(true)) || (!index.data(Qt::DisplayRole).toString().isEmpty() && near(false));
+}
+
+// The mouse in the details view, as in Everything (measured 2027-01-02): a press on the icon or on text, of any column, and a move drags the
+// file, and so does one anywhere on a row that is selected; a press beside the text of a row that is not and a move selects the rows passed;
+// a press on empty space draws a rectangle that selects the rows it touches, as in the thumbnail view. (Qt starts a file drag from a press
+// on any row at once, so selecting needs drag off.)
 bool MainWindow::detailsMouse(QMouseEvent *event) {
     QWidget *viewport = m_view->viewport();
     const QPoint pos = event->position().toPoint();
@@ -681,7 +704,7 @@ bool MainWindow::detailsMouse(QMouseEvent *event) {
         if (m_view->indexAt(pos).isValid()) {
             if (event->modifiers() & Qt::ShiftModifier) return false;
             // Qt's own press decides what the click does to the selection; this is the state it finds.
-            m_view->setDragEnabled(m_view->selectionModel()->isSelected(m_view->indexAt(pos)));
+            m_view->setDragEnabled(m_view->selectionModel()->isSelected(m_view->indexAt(pos)) || onContents(pos));
             return false;
         }
         // Empty space: a rectangle.

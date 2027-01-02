@@ -356,6 +356,8 @@ public:
     QTimer m_hoverSelect;
     QPoint m_hotPosition;
     int m_hotRow = -1, m_hotColumn = -1;  // under the mouse in the list
+    QPointF m_pressedAt;  // the last press in the list, on the screen
+    bool onContents(const QPoint &at) const;
     bool detailsMouse(QMouseEvent *event);
     bool m_rubbing = false;
     QPoint m_rubberOrigin;  // the origin is in the list's own coordinates (scrolled away)

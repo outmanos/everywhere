@@ -219,6 +219,10 @@ protected:
         m_bandFrom = {event->position().toPoint().x(), offset() + event->position().toPoint().y()};
         QAbstractItemView::mousePressEvent(event);
     }
+    void mouseDoubleClickEvent(QMouseEvent *event) override {
+        m_dragged = true;  // moving on with the button down after one is no drag
+        QAbstractItemView::mouseDoubleClickEvent(event);
+    }
     void mouseMoveEvent(QMouseEvent *event) override {
         // A drag that was called off with the button still down: moving on must not select the files on the way.
         if (!(event->buttons() & Qt::LeftButton)) m_dragged = false;

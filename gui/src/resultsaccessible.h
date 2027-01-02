@@ -49,6 +49,11 @@ protected:
         m_dragged = false;
         QTableView::mousePressEvent(event);
     }
+    // Moving on with the button down after one is no drag either. (Qt makes a press of one that is none, above.)
+    void mouseDoubleClickEvent(QMouseEvent *event) override {
+        m_dragged = true;
+        QTableView::mouseDoubleClickEvent(event);
+    }
     void dragMoveEvent(QDragMoveEvent *event) override;
     void dragLeaveEvent(QDragLeaveEvent *event) override;
     void dropEvent(QDropEvent *event) override;

@@ -523,6 +523,27 @@ void section01(WindowTestContext &ctx) {
         window.setQuery(was);
         settle([&] { window.runSearch(); });
     }
+    // In the details a press on the icon or on text drags the file, beside the text it selects rows.
+    {
+        window.resize(1400, 700);
+        window.selectOnly(0);
+        QTableView *list = window.view();
+        QCoreApplication::processEvents();
+        const QRect name = list->visualRect(model->index(1, ResultModel::Name)), path = list->visualRect(model->index(1, ResultModel::Path));
+        list->setColumnWidth(ResultModel::Name, 700);
+        const auto drags = [&](QPoint at) {
+            QMouseEvent press(QEvent::MouseButtonPress, QPointF(at), list->viewport()->mapToGlobal(QPointF(at)), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            window.selectOnly(0);
+            window.detailsMouse(&press);
+            const bool drag = list->dragEnabled();
+            QMouseEvent release(QEvent::MouseButtonRelease, QPointF(at), list->viewport()->mapToGlobal(QPointF(at)), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            window.detailsMouse(&release);
+            return drag;
+        };
+        const QPoint icon(name.left() + 8, name.center().y()), text(name.left() + 30, name.center().y()), beside(name.left() + 690, name.center().y());
+        const QPoint folder(list->visualRect(model->index(1, ResultModel::Path)).left() + 8, path.center().y());
+        check(drags(icon) && drags(text) && drags(folder) && !drags(beside), "a press on an icon or on text drags the file, and one beside the text selects rows");
+    }
     // Thumbnails, as Everything does (measured 2026-12-09, #57): a press on a picture that is not selected selects only
     // it and a move drags it at once; a press on empty space draws a rectangle that selects the pictures it covers.
     {
