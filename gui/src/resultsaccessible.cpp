@@ -413,16 +413,21 @@ void Table::dropOver(const QModelIndex &at) {
     viewport()->update();
 }
 
+// As in Everything: files are easily dropped on a list by mistake, so a key has to say what is meant (or a menu asks).
+static bool dropAsked(const QDropEvent *event) {
+    return event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier) || event->buttons() & Qt::RightButton;
+}
+
 void Table::dragMoveEvent(QDragMoveEvent *event) {
     auto *results = qobject_cast<ResultModel *>(model());
     if (results) results->dropInList(true);
     setDropIndicatorShown(true);  // Qt goes by it to see what is under the files
     QTableView::dragMoveEvent(event);
+    if (!dropAsked(event)) event->ignore();
     const QModelIndex at = indexAt(event->position().toPoint());
     if (results) results->sayDropAction(event, at, this);
     dropOver(event->isAccepted() ? at : QModelIndex());
-    // Qt's frame stays around the last cell that took them while another refuses.
-    setDropIndicatorShown(event->isAccepted());
+    setDropIndicatorShown(false);  // the row is marked instead of Qt's frame around the cell
 }
 
 void Table::dragLeaveEvent(QDragLeaveEvent *event) {
@@ -444,16 +449,16 @@ void Table::dropEvent(QDropEvent *event) {
     ResultModel::answerDrop(event);
 }
 
-// The whole row is lightly marked as well as the cell that takes the files: the cell alone does not tell which file it is of.
+// The whole row is marked, and the cell that takes the files a little more.
 void Table::paintEvent(QPaintEvent *event) {
     QTableView::paintEvent(event);
     if (!m_dropAt.isValid()) return;
     const QRect cell = visualRect(m_dropAt);
     QColor color = palette().color(QPalette::Active, QPalette::Highlight);
     QPainter painter(viewport());
-    color.setAlphaF(0.2f);
-    painter.fillRect(QRect(0, cell.top(), viewport()->width(), cell.height()), color);
     color.setAlphaF(0.35f);
+    painter.fillRect(QRect(0, cell.top(), viewport()->width(), cell.height()), color);
+    color.setAlphaF(0.3f);
     painter.fillRect(cell, color);
 }
 

@@ -365,10 +365,13 @@ static IDropTarget *dropTargetOf(HWND window, const QString &folder) {
     return target;
 }
 
+// Which button drags. When it is let go Qt tells of a last movement without one, and a folder that was told so takes the drag
+// for one with the right button and shows its menu.
+static bool g_rightButton = false;
+
 static DWORD keysOf(const QDropEvent &event) {
-    DWORD keys = 0;
-    if (event.buttons() & Qt::LeftButton) keys |= MK_LBUTTON;
-    if (event.buttons() & Qt::RightButton) keys |= MK_RBUTTON;
+    if (event.buttons() != Qt::NoButton) g_rightButton = event.buttons() & Qt::RightButton;
+    DWORD keys = g_rightButton ? MK_RBUTTON : MK_LBUTTON;
     if (event.modifiers() & Qt::ControlModifier) keys |= MK_CONTROL;
     if (event.modifiers() & Qt::ShiftModifier) keys |= MK_SHIFT;
     if (event.modifiers() & Qt::AltModifier) keys |= MK_ALT;
@@ -381,7 +384,7 @@ static DWORD effectsOf(const QDropEvent &event, int preferred) {
     if (event.possibleActions() & Qt::MoveAction) effects |= DROPEFFECT_MOVE;
     if (event.possibleActions() & Qt::LinkAction) effects |= DROPEFFECT_LINK;
     const DWORD one = preferred == 0 ? DROPEFFECT_MOVE : preferred == 1 ? DROPEFFECT_COPY : 0;
-    const bool chosen = event.modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier) || event.buttons() & Qt::RightButton;
+    const bool chosen = event.modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier) || g_rightButton;
     return !chosen && effects & one ? one : effects;
 }
 
@@ -411,19 +414,20 @@ std::optional<Qt::DropAction> folderOver(quintptr window, const QDropEvent &even
     IDataObject *data = nullptr;
     if (address.size() != sizeof data) return {};
     memcpy(&data, address.constData(), sizeof data);
+    const DWORD keys = keysOf(event);
     DWORD effect = effectsOf(event, preferred);
     HRESULT result = S_OK;
     if (g_over.path != folder || g_over.data != data) {
         folderLeave();
         data->AddRef();
         g_over = {folder, data, dropTargetOf(reinterpret_cast<HWND>(window), folder)};
-        if (g_over.target) result = g_over.target->DragEnter(data, keysOf(event), pointer(), &effect);
+        if (g_over.target) result = g_over.target->DragEnter(data, keys, pointer(), &effect);
     } else if (g_over.target) {
-        result = g_over.target->DragOver(keysOf(event), pointer(), &effect);
+        result = g_over.target->DragOver(keys, pointer(), &effect);
     }
     if (!g_over.target) return {};
     const Qt::DropAction does = SUCCEEDED(result) ? actionOf(effect) : Qt::IgnoreAction;
-    g_over.meant = event.buttons() & Qt::RightButton ? Qt::IgnoreAction : does;
+    g_over.meant = g_rightButton ? Qt::IgnoreAction : does;
     return does;
 }
 

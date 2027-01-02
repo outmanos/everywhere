@@ -304,26 +304,35 @@ void section01(WindowTestContext &ctx) {
                     QDragEnterEvent enter(window.view()->visualRect(pathCell).center(), Qt::CopyAction | Qt::MoveAction, &drop, Qt::LeftButton, keys);
                     QApplication::sendEvent(window.view()->viewport(), &enter);
                 };
+                bool listTakes = false;
                 const auto says = [&](Qt::KeyboardModifiers keys) {
                     comesIn(keys);
                     QDragMoveEvent move(window.view()->visualRect(pathCell).center(), Qt::CopyAction | Qt::MoveAction, &drop, Qt::LeftButton, keys);
                     move.ignore();
                     QApplication::sendEvent(window.view()->viewport(), &move);
+                    listTakes = move.isAccepted();
+                    if (keys == Qt::NoModifier) {
+                        // What it would do where no key is needed, as among the thumbnails.
+                        move.accept();
+                        m->sayDropAction(&move, pathCell, window.view());
+                    }
                     return move.isAccepted() ? move.dropAction() : Qt::IgnoreAction;
                 };
                 window.view()->scrollToTop();
                 {
                     comesIn({});
                     const QRect name = window.view()->visualRect(i0);
-                    QDragMoveEvent over(name.center(), Qt::CopyAction | Qt::MoveAction, &drop, Qt::LeftButton, Qt::NoModifier);
+                    QDragMoveEvent over(name.center(), Qt::CopyAction | Qt::MoveAction, &drop, Qt::LeftButton, Qt::ControlModifier);
                     QApplication::sendEvent(window.view()->viewport(), &over);
                     const auto at = [&](QPoint point) { return window.view()->viewport()->grab().toImage().pixelColor(point * window.view()->viewport()->devicePixelRatio()); };
                     const QPoint spot(name.right() - 3, name.top() + 3);
                     const QColor plain = at(spot);
                     const bool refused = !over.isAccepted();
-                    const bool marked = says(Qt::NoModifier) != Qt::IgnoreAction && at(spot) != plain && window.view()->showDropIndicator();
+                    says(Qt::NoModifier);
+                    check(!listTakes && at(spot) == plain, "without Ctrl or Shift the list takes no files");
+                    const bool marked = says(Qt::ControlModifier) == Qt::CopyAction && at(spot) != plain;
                     QApplication::sendEvent(window.view()->viewport(), &over);
-                    check(refused && marked && at(spot) == plain && !window.view()->showDropIndicator(), "over the Path cell the whole row is marked; the Name cell takes nothing and leaves no mark");
+                    check(refused && marked && at(spot) == plain, "over the Path cell the whole row is marked; the Name cell takes nothing and leaves no mark");
                     m->dropInList(false);
                     int folder = -1, file = -1;
                     for (int n = 0; n < qMin(200, m->rowCount()); ++n)
