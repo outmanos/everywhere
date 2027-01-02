@@ -408,6 +408,8 @@ public:
     // Brings the window back, from the tray or the taskbar, as it was: a maximized one stays that.
     void showAgain();
     void keepSize(AppSettings &settings) const;
+    // A drop the system's own folder took: Undo brings it back as what was moved or copied here.
+    void onFilesTaken(const QList<QPair<QString, QString>> &pairs, bool move);
     void dropFiles(const QStringList &sources, const QString &folder, bool move) { onFilesDropped(sources, folder, move, true); }
     // For tests: drops reach the signal of the list but do nothing to files.
     void setFileDropsEnabled(bool on) { m_fileDrops = on; }
@@ -709,6 +711,7 @@ private:
         QDateTime when;
         bool trash = false;  // `to` is in the trash
         QDateTime began;  // of a copy: when the copying did
+        bool bySystem = false;  // the system made it, and may have been told otherwise meanwhile
     };
     static QStringList pathsOf(const UndoStep &step);
     QList<UndoStep> m_redo;

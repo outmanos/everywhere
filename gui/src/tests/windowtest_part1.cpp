@@ -375,6 +375,22 @@ void section01(WindowTestContext &ctx) {
             window.dropFiles({files.filePath(QStringLiteral("a/dragged.txt"))}, files.filePath(QStringLiteral("b")), true);
             check(!QFile::exists(files.filePath(QStringLiteral("a/dragged.txt"))) && QFile::exists(files.filePath(QStringLiteral("b/dragged.txt"))), "or moved there");
             check(window.undo() && QFile::exists(files.filePath(QStringLiteral("a/dragged.txt"))), "and a move can be undone");
+            {
+                // What Windows' own folder took: a newer step than the ones before, and nothing in its old place is replaced.
+                const QString from = files.filePath(QStringLiteral("taken.txt")), to = files.filePath(QStringLiteral("b/taken.txt"));
+                const auto write = [](const QString &path, const QByteArray &text) { QFile f(path); return f.open(QIODevice::WriteOnly) && f.write(text) == text.size(); };
+                check(write(from, "old") && QFile::rename(from, to), "a file the system moves");
+                window.onFilesTaken({{from, to}}, true);
+                check(window.undo() && QFile::exists(from) && !QFile::exists(to) && QFile::exists(files.filePath(QStringLiteral("a/dragged.txt"))), "a drop the system carried out is undone, and no older step in its place");
+                check(QFile::rename(from, to) && write(from, "new"), "another file in the old place");
+                window.onFilesTaken({{from, to}}, true);
+                window.undo();
+                QFile kept(from);
+                check(kept.open(QIODevice::ReadOnly) && kept.readAll() == "new" && QFile::exists(to), "and a file that came to the old place since stays");
+                kept.close();
+                QFile::remove(from);
+                QFile::remove(to);
+            }
             // What a plain drop does is an option: move, copy, or what the desktop does; a key held still decides.
             {
                 const QStringList one{source};

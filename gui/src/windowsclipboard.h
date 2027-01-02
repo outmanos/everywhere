@@ -27,8 +27,10 @@ bool dragFiles(quintptr window, const QStringList &paths, Qt::DropActions action
 // system has no such folder, or what is dragged is not its own.
 std::optional<Qt::DropAction> folderOver(quintptr window, const QDropEvent &event, const QString &folder, int preferred);
 void folderLeave();
-// And what it did with them.
-std::optional<Qt::DropAction> folderDrop(quintptr window, const QDropEvent &event, const QString &folder, int preferred);
+// And what it did with them. `meant` is what it said before that it would do, nothing when a menu asked: it can go on after
+// this, and says of a move within a drive that it did nothing, as there is nothing left to do for where they came from.
+struct Dropped { Qt::DropAction done, meant; };
+std::optional<Dropped> folderDrop(quintptr window, const QDropEvent &event, const QString &folder, int preferred);
 }  // namespace WindowsClipboard
 
 #endif

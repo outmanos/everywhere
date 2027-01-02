@@ -156,7 +156,7 @@ public:
     // In the list only the Path cell takes files, for the folder it names; among the thumbnails each folder does.
     void dropInList(bool list) { m_dropInList = list; }
     // Windows' own folder takes them, as in Explorer. False when it has to be done here.
-    bool dropNatively(QDropEvent *event, const QModelIndex &at, const QWidget *view) const;
+    bool dropNatively(QDropEvent *event, const QModelIndex &at, const QWidget *view);
     static void leaveDrop();
     // After a drop: the files are moved here, so the program they came from must not remove them as if it had copied them.
     static void answerDrop(QDropEvent *event);
@@ -254,6 +254,8 @@ signals:
     // Files were dropped on a row: copy (or move) these into this folder.
     // `explicitChoice`: a key (Shift or Ctrl) was held, so move or copy is what the user asked for.
     void filesDropped(const QStringList &sources, const QString &folder, bool move, bool explicitChoice);
+    // The system took them itself: where each one came from and is now.
+    void filesTaken(const QList<QPair<QString, QString>> &pairs, bool move);
     void remoteChanged(bool ok, const QString &error, const QString &host);
     void requestRemote(const EtpConnection &settings);
     void requestLocal();

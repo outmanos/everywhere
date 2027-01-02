@@ -347,6 +347,7 @@ struct {
     QString path;
     IDataObject *data = nullptr;
     IDropTarget *target = nullptr;
+    Qt::DropAction meant = Qt::IgnoreAction;
 } g_over;
 
 static IDropTarget *dropTargetOf(HWND window, const QString &folder) {
@@ -421,10 +422,12 @@ std::optional<Qt::DropAction> folderOver(quintptr window, const QDropEvent &even
         result = g_over.target->DragOver(keysOf(event), pointer(), &effect);
     }
     if (!g_over.target) return {};
-    return SUCCEEDED(result) ? actionOf(effect) : Qt::IgnoreAction;
+    const Qt::DropAction does = SUCCEEDED(result) ? actionOf(effect) : Qt::IgnoreAction;
+    g_over.meant = event.buttons() & Qt::RightButton ? Qt::IgnoreAction : does;
+    return does;
 }
 
-std::optional<Qt::DropAction> folderDrop(quintptr window, const QDropEvent &event, const QString &folder, int preferred) {
+std::optional<Dropped> folderDrop(quintptr window, const QDropEvent &event, const QString &folder, int preferred) {
     // As the last movement left it, or the folder was not asked yet.
     if ((!g_over.target || g_over.path != folder) && !folderOver(window, event, folder, preferred)) return {};
     // Out of the way first: a menu or a question of the folder lets other events in.
@@ -433,7 +436,7 @@ std::optional<Qt::DropAction> folderDrop(quintptr window, const QDropEvent &even
     const HRESULT result = over.target->Drop(over.data, keysOf(event) & ~DWORD(MK_LBUTTON | MK_RBUTTON), pointer(), &effect);
     over.target->Release();
     over.data->Release();
-    return SUCCEEDED(result) ? actionOf(effect) : Qt::IgnoreAction;
+    return Dropped{SUCCEEDED(result) ? actionOf(effect) : Qt::IgnoreAction, SUCCEEDED(result) ? over.meant : Qt::IgnoreAction};
 }
 
 }  // namespace WindowsClipboard

@@ -754,6 +754,7 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
         v->setDragDropOverwriteMode(true);  // on a file up to its edges: there is nothing between two
     }
     connect(m_model, &ResultModel::filesDropped, this, &MainWindow::onFilesDropped);
+    connect(m_model, &ResultModel::filesTaken, this, &MainWindow::onFilesTaken);
     Tooltips::dynamic(m_view->viewport(), [this](const QPoint &point) {
         m_view->viewport()->setProperty("tooltipDetailed", false);
         const QModelIndex index = m_view->indexAt(point);
@@ -2017,6 +2018,11 @@ void MainWindow::pushUndo(const QString &text, bool move, const QList<QPair<QStr
     updateUndoActions();
 }
 
+void MainWindow::onFilesTaken(const QList<QPair<QString, QString>> &pairs, bool move) {
+    pushUndo(move ? QStringLiteral("move") : QStringLiteral("copy"), move, pairs, false);
+    m_undo.last().bySystem = true;
+}
+
 QStringList MainWindow::pathsOf(const UndoStep &step) {
     QStringList paths;
     for (const auto &[from, to] : step.pairs) paths << from << to;
@@ -2046,8 +2052,8 @@ bool MainWindow::undoAt(int index) {
             ok = Files::taken(to) && Files::move(to, from, &how);
         } else if (Files::taken(to)) {
             // A copy somebody has worked on since is not thrown away.
-            const bool changed = Files::changedSince(to, step.when, step.began);
-            ok = changed ? Files::trash(to, nullptr) : Files::remove(to);
+            const bool changed = !step.bySystem && Files::changedSince(to, step.when, step.began);
+            ok = changed || step.bySystem ? Files::trash(to, nullptr) : Files::remove(to);
             if (ok && changed) ++trashed;
         }
         if (how.cancelled) break;
@@ -2069,7 +2075,7 @@ bool MainWindow::undoAt(int index) {
         m_redo.append({step.text, step.move, back, step.when, step.trash, step.began});
     }
     // Cancelled: the rest can still be undone.
-    if (i >= 0) m_undo.insert(qMin<qsizetype>(index, m_undo.size()), {step.text, step.move, step.pairs.mid(0, i + 1), step.when, step.trash, step.began});
+    if (i >= 0) m_undo.insert(qMin<qsizetype>(index, m_undo.size()), {step.text, step.move, step.pairs.mid(0, i + 1), step.when, step.trash, step.began, step.bySystem});
     updateUndoActions();
     QTimer::singleShot(500, this, [this] { refreshKeepingSelection(); });
     return true;

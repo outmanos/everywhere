@@ -17,6 +17,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileIconProvider>
+#include <QDir>
 #include <QFileInfo>
 #include <QHash>
 #ifdef Q_OS_WIN
@@ -1501,14 +1502,23 @@ void ResultModel::leaveDrop() {
 #endif
 }
 
-bool ResultModel::dropNatively(QDropEvent *event, const QModelIndex &at, const QWidget *view) const {
+bool ResultModel::dropNatively(QDropEvent *event, const QModelIndex &at, const QWidget *view) {
 #ifdef Q_OS_WIN
     const QString folder = canDropMimeData(event->mimeData(), event->dropAction(), -1, -1, at) ? dropFolder(at) : QString();
     if (folder.isEmpty()) return false;
-    const auto done = WindowsClipboard::folderDrop(view->window()->winId(), *event, folder, g_dropDefault);
-    if (!done) return false;
-    event->setDropAction(*done == Qt::MoveAction ? Qt::TargetMoveAction : *done);
-    event->setAccepted(*done != Qt::IgnoreAction);
+    // A name that is there already is left out: what becomes of it is asked, and undoing could take the wrong file.
+    QList<QPair<QString, QString>> pairs;
+    for (const QUrl &url : event->mimeData()->urls()) {
+        const QString from = url.isLocalFile() ? QDir::cleanPath(Files::fromUrl(url)) : QString();
+        const QString to = QDir(folder).filePath(QFileInfo(from).fileName());
+        if (!from.isEmpty() && !Files::taken(to)) pairs.append({from, to});
+    }
+    const QPointer<ResultModel> alive(this);
+    const auto dropped = WindowsClipboard::folderDrop(view->window()->winId(), *event, folder, g_dropDefault);
+    if (!dropped) return false;
+    event->setDropAction(dropped->done == Qt::MoveAction ? Qt::TargetMoveAction : dropped->done);
+    event->setAccepted(dropped->done != Qt::IgnoreAction);
+    if (alive && !pairs.isEmpty() && (dropped->meant == Qt::MoveAction || dropped->meant == Qt::CopyAction)) emit filesTaken(pairs, dropped->meant == Qt::MoveAction);
     return true;
 #else
     Q_UNUSED(event) Q_UNUSED(at) Q_UNUSED(view)

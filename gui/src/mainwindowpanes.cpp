@@ -154,6 +154,7 @@ void MainWindow::ensureMirror(PaneInfo *pane) {
         else pane->mirrorRestorePending = false;
     });
     connect(pane->mirror->model(), &ResultModel::filesDropped, this, &MainWindow::onFilesDropped);
+    connect(pane->mirror->model(), &ResultModel::filesTaken, this, &MainWindow::onFilesTaken);
     connect(pane->mirror->model(), &ResultModel::listReplaced, pane->mirror, [this, paneId] {
         if (PaneInfo *pane = paneById(paneId); pane && pane != m_host) refreshMirror(pane, true);
     });
