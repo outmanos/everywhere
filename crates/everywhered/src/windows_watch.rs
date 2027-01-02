@@ -382,22 +382,28 @@ fn tree_without_links(
             if bytes > most {
                 return Err(std::io::Error::other(crate::windows_index::TOO_MANY_CHANGES));
             }
+            let (mut mtime, mut accessed) = (entry.written, entry.accessed);
             let (directory, link) = (entry.attributes & 0x10 != 0, entry.attributes & 0x400 != 0);
             if directory
                 && !link
                 && let Ok(below) = open_in(&folder, &entry.name, true)
             {
+                // The list of a folder can be behind with the dates of the folders in it.
+                if let Ok(metadata) = below.metadata() {
+                    mtime = metadata.last_write_time() as i64;
+                    accessed = metadata.last_access_time() as i64;
+                }
                 folders.push((below, path.clone()));
             }
             out.push(Change::Upsert {
                 path,
                 size: if directory { 0 } else { entry.size },
-                mtime: entry.written,
+                mtime,
                 flags: if directory { FLAG_DIR } else { 0 } | if link { FLAG_SYMLINK } else { 0 },
                 perm: Perm::OPEN,
                 stamps: Stamps {
                     created: entry.created,
-                    accessed: entry.accessed,
+                    accessed,
                     changed: 0,
                     attrs: entry.attributes,
                     recent: 0,
