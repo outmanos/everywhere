@@ -1075,13 +1075,16 @@ fn hashes_that_ran_out_of_time_are_not_taken_for_all_there_are() {
     // One written to just now is begun again once, and then gone on with.
     lock(&state.content).digests.clear();
     std::fs::write(dir.join("a.txt"), &large).unwrap();
+    let written = Instant::now();
     assert_eq!(ask(400), again);
+    let at_once = written.elapsed() < Duration::from_millis(20);
     settle();
     let mut rounds = 1;
     while ask(400) == again {
         rounds += 1;
     }
-    assert_eq!(rounds, 3);
+    // (On a busy computer the first request can come too late to be just after the writing.)
+    assert!(rounds == 3 || rounds == 2 && !at_once, "{rounds} rounds, asked at once: {at_once}");
     assert_eq!(lock(&state.content).digests.len(), 3);
 
     // And one that is written to all the time ends it.
