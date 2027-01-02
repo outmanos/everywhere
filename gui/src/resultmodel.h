@@ -153,8 +153,11 @@ public:
     static void setDropDefault(int action);
     // What the mouse says a drop on that row would do, as the window then does it (`MainWindow::dropMoves`).
     void sayDropAction(QDropEvent *event, const QModelIndex &at, const QWidget *view) const;
-    // In the list only the Path cell takes files, for the folder it names; among the thumbnails each folder does.
-    void dropInList(bool list) { m_dropInList = list; }
+    // What takes files, as in Everything (measured 2027-01-02). A folder does, in every cell of its row. With Ctrl, Shift or the
+    // right button a Path cell does for the folder it names, a file's too.
+    enum class DropIn { Thumbnails, List, ListByKey };
+    void dropIn(DropIn where) { m_dropIn = where; }
+    bool dropsInto(const QModelIndex &at) const;  // into the folder of that row, not the one its path names
     // Windows' own folder takes them, as in Explorer. False when it has to be done here.
     bool dropNatively(QDropEvent *event, const QModelIndex &at, const QWidget *view);
     static void leaveDrop();
@@ -318,7 +321,7 @@ private:
     bool m_wantProps = false;
     quint8 m_sort = 0;
     int m_dragColumn = Name;
-    bool m_dropInList = true;
+    DropIn m_dropIn = DropIn::ListByKey;
     quint64 m_total = 0;
     quint64 m_version = 0;
     qint64 m_lastMs = 0;

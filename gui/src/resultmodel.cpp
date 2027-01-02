@@ -1484,16 +1484,27 @@ QMimeData *ResultModel::mimeData(const QModelIndexList &indexes) const {
 }
 
 bool ResultModel::canDropMimeData(const QMimeData *data, Qt::DropAction, int, int, const QModelIndex &parent) const {
-    if (isRemote() || !data || !data->hasUrls() || dropFolder(parent).isEmpty()) return false;
-    for (const QUrl &u : data->urls())
-        if (u.isLocalFile()) return true;
-    return false;
+    if (isRemote() || !data || !data->hasUrls()) return false;
+    const QString folder = dropFolder(parent);
+    if (folder.isEmpty()) return false;
+    const QList<QUrl> urls = data->urls();
+    // A folder dragged a little and let go is still over itself.
+    constexpr qsizetype Looked = 1000;
+    for (const QUrl &u : urls.first(qMin(Looked, urls.size())))
+        if (u.isLocalFile() && QDir::cleanPath(Files::fromUrl(u)) == QDir::cleanPath(QDir::fromNativeSeparators(folder))) return false;
+    return std::any_of(urls.begin(), urls.end(), [](const QUrl &u) { return u.isLocalFile(); });
+}
+
+bool ResultModel::dropsInto(const QModelIndex &at) const {
+    const ev::Row *target = at.isValid() ? row(at.row()) : nullptr;
+    return target && target->isDir() && !(m_dropIn == DropIn::ListByKey && at.column() == Path);
 }
 
 QString ResultModel::dropFolder(const QModelIndex &at) const {
-    const ev::Row *target = at.isValid() && (!m_dropInList || at.column() == Path) ? row(at.row()) : nullptr;
+    const ev::Row *target = at.isValid() ? row(at.row()) : nullptr;
     if (!target) return {};
-    return m_dropInList ? ev::decodePath(target->parent()) : target->isDir() ? ev::decodePath(target->path) : QString();
+    if (dropsInto(at)) return ev::decodePath(target->path);
+    return m_dropIn == DropIn::ListByKey && at.column() == Path ? ev::decodePath(target->parent()) : QString();
 }
 
 void ResultModel::leaveDrop() {

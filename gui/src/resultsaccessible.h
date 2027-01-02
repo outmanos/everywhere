@@ -31,6 +31,12 @@ bool dragByPicture(QAbstractItemView *view, Qt::DropActions actions, const std::
 class Table : public QTableView {
 public:
     using QTableView::QTableView;
+    // How a cell looks while files are dragged over the list: what takes them like a selected one, the rest of its row lightly.
+    enum class DropMark { None, Row, Target };
+    DropMark dropMark(const QModelIndex &cell) const {
+        if (!m_dropAt.isValid() || cell.row() != m_dropAt.row()) return DropMark::None;
+        return m_dropRow || cell.column() == m_dropAt.column() ? DropMark::Target : DropMark::Row;
+    }
 
 protected:
     void currentChanged(const QModelIndex &current, const QModelIndex &previous) override {
@@ -57,10 +63,9 @@ protected:
     void dragMoveEvent(QDragMoveEvent *event) override;
     void dragLeaveEvent(QDragLeaveEvent *event) override;
     void dropEvent(QDropEvent *event) override;
-    void paintEvent(QPaintEvent *event) override;
 
 private:
-    void dropOver(const QModelIndex &at);
+    void dropOver(const QModelIndex &at, bool row = false);
     // A drag that was called off with the button still down: moving on must not select the rows on the way.
     bool dragEnded(const QMouseEvent *event) {
         if (!(event->buttons() & Qt::LeftButton)) m_dragged = false;
@@ -68,5 +73,6 @@ private:
     }
     bool m_dragged = false;
     QPersistentModelIndex m_dropAt;  // the cell that would take the files that are dragged over it
+    bool m_dropRow = false;          // or its whole row, a folder
 };
 }  // namespace ResultsAccessible

@@ -193,7 +193,7 @@ protected:
     // Without what QListView does for cells that can be moved about.
     void dragMoveEvent(QDragMoveEvent *event) override {
         auto *results = qobject_cast<ResultModel *>(model());
-        if (results) results->dropInList(false);
+        if (results) results->dropIn(ResultModel::DropIn::Thumbnails);
         QAbstractItemView::dragMoveEvent(event);
         if (results) results->sayDropAction(event, indexAt(event->position().toPoint()), this);
         viewport()->update();
@@ -204,7 +204,7 @@ protected:
     }
     void dropEvent(QDropEvent *event) override {
         auto *results = qobject_cast<ResultModel *>(model());
-        if (results) results->dropInList(false);
+        if (results) results->dropIn(ResultModel::DropIn::Thumbnails);
         if (results && results->dropNatively(event, indexAt(event->position().toPoint()), this)) {
             QDragLeaveEvent ended;
             QAbstractItemView::dragLeaveEvent(&ended);

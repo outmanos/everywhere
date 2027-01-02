@@ -1,3 +1,4 @@
+#include "files.h"
 #include "i18n.h"
 #include <QApplication>
 #include <QSystemTrayIcon>
@@ -295,7 +296,7 @@ void section01(WindowTestContext &ctx) {
             QMimeData drop;
             drop.setUrls({QUrl::fromLocalFile(source)});
             const QModelIndex pathCell = m->index(0, ResultModel::Path);
-            check(m->canDropMimeData(&drop, Qt::CopyAction, -1, -1, pathCell) && !m->canDropMimeData(&drop, Qt::CopyAction, -1, -1, i0) && !m->canDropMimeData(&drop, Qt::CopyAction, -1, -1, QModelIndex()), "in the list the Path cell takes files, and no other");
+            check(m->canDropMimeData(&drop, Qt::CopyAction, -1, -1, pathCell) && m->canDropMimeData(&drop, Qt::CopyAction, -1, -1, i0) == m->row(0)->isDir() && !m->canDropMimeData(&drop, Qt::CopyAction, -1, -1, QModelIndex()), "in the list the Path cell takes files, and a folder everywhere");
             const auto slashes = [](const QString &path) { return QDir::cleanPath(QDir::fromNativeSeparators(path)); };  // either slash on Windows
             check(window.view()->viewport()->acceptDrops() && window.grid()->viewport()->acceptDrops(), "files can be dropped on the list and on the thumbnails");
             {
@@ -327,19 +328,30 @@ void section01(WindowTestContext &ctx) {
                     const auto at = [&](QPoint point) { return window.view()->viewport()->grab().toImage().pixelColor(point * window.view()->viewport()->devicePixelRatio()); };
                     const QPoint spot(name.right() - 3, name.top() + 3);
                     const QColor plain = at(spot);
-                    const bool refused = !over.isAccepted();
+                    const bool folderRow = m->row(0)->isDir(), refused = over.isAccepted() == folderRow;
                     says(Qt::NoModifier);
-                    check(!listTakes && at(spot) == plain, "without Ctrl or Shift the list takes no files");
+                    check(listTakes == folderRow && (at(spot) != plain) == folderRow, "without Ctrl or Shift only a folder takes files in the list");
                     const bool marked = says(Qt::ControlModifier) == Qt::CopyAction && at(spot) != plain;
                     QApplication::sendEvent(window.view()->viewport(), &over);
-                    check(refused && marked && at(spot) == plain, "over the Path cell the whole row is marked; the Name cell takes nothing and leaves no mark");
-                    m->dropInList(false);
+                    check(refused && marked && (at(spot) != plain) == folderRow, "over the Path cell the whole row is marked; the Name cell takes nothing and leaves no mark (but for a folder)");
+                    m->dropIn(ResultModel::DropIn::Thumbnails);
                     int folder = -1, file = -1;
                     for (int n = 0; n < qMin(200, m->rowCount()); ++n)
                         if (const ev::Row *r = m->waitForRow(n)) (r->isDir() ? folder : file) = n;
                     const auto takes = [&](int n) { return n < 0 || m->canDropMimeData(&drop, Qt::CopyAction, -1, -1, m->index(n, 0)); };
                     check((folder >= 0 || file >= 0) && takes(folder) && (file < 0 || !takes(file)), "among the thumbnails a folder takes files, and a file does not");
-                    m->dropInList(true);
+                    if (folder >= 0) {
+                        const QModelIndex name = m->index(folder, 0), itsPath = m->index(folder, ResultModel::Path);
+                        const QString own = ev::decodePath(m->waitForRow(folder)->path), parent = ev::decodePath(m->waitForRow(folder)->parent());
+                        m->dropIn(ResultModel::DropIn::List);
+                        const bool into = m->dropFolder(name) == own && m->dropFolder(itsPath) == own && m->dropFolder(m->index(folder, ResultModel::Size)) == own;
+                        m->dropIn(ResultModel::DropIn::ListByKey);
+                        check(into && m->dropFolder(name) == own && m->dropFolder(itsPath) == parent, "a folder's row takes files into it, and with a key its Path cell into the one it is in");
+                        QMimeData itself;
+                        itself.setUrls({Files::url(own)});
+                        check(!m->canDropMimeData(&itself, Qt::MoveAction, -1, -1, name), "but not itself");
+                    }
+                    m->dropIn(ResultModel::DropIn::ListByKey);
                 }
                 ResultModel::setDropDefault(0);
                 const bool moves = says(Qt::NoModifier) == Qt::MoveAction && says(Qt::ControlModifier) == Qt::CopyAction;

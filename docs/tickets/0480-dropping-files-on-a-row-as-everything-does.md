@@ -10,7 +10,7 @@ closed: 2027-01-02
 
 What Everything does:
 
-- In the list only the Path cell takes files, and only with Ctrl (copy) or Shift (move) held. Over the other cells the pointer is the system's own "not allowed" sign.
+- In the list a folder's row takes files into it, without a key. With Ctrl (copy) or Shift (move) a Path cell takes them into the folder it names. Over the other cells the pointer is the system's own "not allowed" sign.
 - The pointer names the folder: "Copy to foo", "Move to foo".
 - The whole row is lightly highlighted, besides the cell.
 - Among the thumbnails a folder always takes files.

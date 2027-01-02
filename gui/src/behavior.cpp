@@ -3,6 +3,7 @@
 #include "protocol.h"
 #include "editdialogs.h"
 #include "resultmodel.h"
+#include "resultsaccessible.h"
 
 #include <cmath>
 #include <filesystem>
@@ -172,6 +173,16 @@ void prepareResultOption(QStyleOptionViewItem *option) {
 }
 void ResultDelegate::initStyleOption(QStyleOptionViewItem *option, const QModelIndex &index) const {
     QStyledItemDelegate::initStyleOption(option, index); prepareResultOption(option);
+    using ResultsAccessible::Table;
+    const auto *table = dynamic_cast<const Table *>(option->widget);
+    const Table::DropMark mark = table ? table->dropMark(index) : Table::DropMark::None;
+    if (mark == Table::DropMark::None) return;
+    option->state.setFlag(QStyle::State_Selected, mark == Table::DropMark::Target);
+    option->state &= ~(QStyle::State_MouseOver | QStyle::State_HasFocus);
+    option->state |= QStyle::State_Active;  // the window files come from is the one in front
+    option->palette.setCurrentColorGroup(QPalette::Active);
+    const QColor base = option->palette.color(QPalette::Base), text = option->palette.color(QPalette::Text);
+    option->backgroundBrush = mark == Table::DropMark::Row ? QBrush(mixed(base, text, base.lightness() < 128 ? 0.19 : 0.1)) : QBrush();
 }
 void ResultDelegate::paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const {
     QStyledItemDelegate::paint(painter, option, index);

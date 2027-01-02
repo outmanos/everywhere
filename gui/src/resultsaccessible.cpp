@@ -407,26 +407,26 @@ void Table::startDrag(Qt::DropActions actions) {
     if (alive) m_dragged = true;
 }
 
-void Table::dropOver(const QModelIndex &at) {
-    if (m_dropAt == at) return;
+void Table::dropOver(const QModelIndex &at, bool row) {
+    if (m_dropAt == at && m_dropRow == row) return;
     m_dropAt = at;
+    m_dropRow = row;
     viewport()->update();
 }
 
-// As in Everything: files are easily dropped on a list by mistake, so a key has to say what is meant (or a menu asks).
-static bool dropAsked(const QDropEvent *event) {
-    return event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier) || event->buttons() & Qt::RightButton;
+static ResultModel::DropIn dropIn(const QDropEvent *event) {
+    const bool key = event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier) || event->buttons() & Qt::RightButton;
+    return key ? ResultModel::DropIn::ListByKey : ResultModel::DropIn::List;
 }
 
 void Table::dragMoveEvent(QDragMoveEvent *event) {
     auto *results = qobject_cast<ResultModel *>(model());
-    if (results) results->dropInList(true);
+    if (results) results->dropIn(dropIn(event));
     setDropIndicatorShown(true);  // Qt goes by it to see what is under the files
     QTableView::dragMoveEvent(event);
-    if (!dropAsked(event)) event->ignore();
     const QModelIndex at = indexAt(event->position().toPoint());
     if (results) results->sayDropAction(event, at, this);
-    dropOver(event->isAccepted() ? at : QModelIndex());
+    dropOver(event->isAccepted() ? at : QModelIndex(), results && results->dropsInto(at));
     setDropIndicatorShown(false);  // the row is marked instead of Qt's frame around the cell
 }
 
@@ -439,7 +439,7 @@ void Table::dragLeaveEvent(QDragLeaveEvent *event) {
 void Table::dropEvent(QDropEvent *event) {
     dropOver({});
     auto *results = qobject_cast<ResultModel *>(model());
-    if (results) results->dropInList(true);
+    if (results) results->dropIn(dropIn(event));
     if (results && results->dropNatively(event, indexAt(event->position().toPoint()), this)) {
         QDragLeaveEvent ended;
         QTableView::dragLeaveEvent(&ended);
@@ -447,19 +447,6 @@ void Table::dropEvent(QDropEvent *event) {
     }
     QTableView::dropEvent(event);
     ResultModel::answerDrop(event);
-}
-
-// The whole row is marked, and the cell that takes the files a little more.
-void Table::paintEvent(QPaintEvent *event) {
-    QTableView::paintEvent(event);
-    if (!m_dropAt.isValid()) return;
-    const QRect cell = visualRect(m_dropAt);
-    QColor color = palette().color(QPalette::Active, QPalette::Highlight);
-    QPainter painter(viewport());
-    color.setAlphaF(0.35f);
-    painter.fillRect(QRect(0, cell.top(), viewport()->width(), cell.height()), color);
-    color.setAlphaF(0.3f);
-    painter.fillRect(cell, color);
 }
 
 }  // namespace ResultsAccessible
