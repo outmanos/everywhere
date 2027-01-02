@@ -1528,7 +1528,8 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
     for (QAction *top : menuBar()->actions()) remember(remember, top);
     retranslate();
 
-    // Typing waits a moment, so a fast typist does not make a search per key.
+    // The first key is searched for at once. While someone types, a search follows the one before after a moment, so that a
+    // fast typist does not make one per key. Who chose a longer delay than that wants typing to pause first.
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(60);
     connect(&m_debounce, &QTimer::timeout, this, [this] { runSearch(); });
@@ -1538,7 +1539,13 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
             QStringLiteral("(content|md5|sha1|sha256|crc32?):|(dupe|distinct|unique):[^ ]*(md5|sha1|sha256|crc)"),
             QRegularExpression::CaseInsensitiveOption);
         m_typed = m_typedByHand = true;
-        if (m_options.searchAsYouType) m_debounce.start(m_search->text().contains(readsFiles) ? qMax(m_options.searchDelayMs, 700) : m_options.searchDelayMs);
+        if (m_options.searchAsYouType) {
+            const int delay = m_options.searchDelayMs;
+            if (m_search->text().contains(readsFiles)) m_debounce.start(qMax(delay, 700));
+            else if (delay > Options().searchDelayMs) m_debounce.start(delay);
+            else if (!m_debounce.isActive() || m_debounce.interval() > delay)
+                m_debounce.start(m_lastStarted.isValid() ? int(qBound(qint64(0), delay - m_lastStarted.elapsed(), qint64(delay))) : 0);
+        }
         updateTabTitle(m_currentTab);
     });
     connect(m_filter, &QComboBox::currentIndexChanged, this, [this](int now) {

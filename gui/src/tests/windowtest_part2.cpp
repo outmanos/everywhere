@@ -1908,6 +1908,37 @@ void section33(WindowTestContext &ctx) {
             check(window.searchBox()->text() == QStringLiteral("infolder:\"") + sidebarFolder + QLatin1Char('"'), "a folder shown without the Folders sidebar is searched with its subfolders");
             window.setQuery(QString());
         }
+        // The first key is searched for without a wait; those after it wait for the moment a search is given, and the last
+        // one's list is what stays.
+        {
+            const auto settled = [&](int least) {  // so many milliseconds at least, and until the list is there
+                QElapsedTimer waited;
+                waited.start();
+                while (waited.elapsed() < least || (waited.elapsed() < 20000 && (window.searchWaits() || model->isSearching())))
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                return !window.searchWaits() && !model->isSearching();
+            };
+            const Options before = window.options();
+            Options usual = before;
+            usual.searchDelayMs = Options().searchDelayMs;
+            usual.searchAsYouType = true;
+            window.applyOptions(usual);
+            settled(usual.searchDelayMs + 200);
+            QElapsedTimer since;
+            since.start();
+            window.searchBox()->setText(QStringLiteral("l"));
+            while (window.searchWaits() && since.elapsed() < 1000) QCoreApplication::processEvents();
+            const qint64 first = since.elapsed();
+            window.searchBox()->setText(QStringLiteral("li"));
+            const bool waits = window.searchWaits();
+            window.searchBox()->setText(QStringLiteral("libc.so"));
+            check(first < 30, "the first key starts its search at once");
+            check(waits && settled(100) && model->rowCount() > 0 &&
+                      model->index(0, ResultModel::Name).data().toString().contains(QLatin1String("libc.so"), Qt::CaseInsensitive),
+                  "the next keys wait a moment, and the last one's list stays");
+            window.applyOptions(before);
+            window.setQuery(QString());
+        }
         // The Search menu in E0's order, and Advanced Search building queries.
         {
             QStringList names;

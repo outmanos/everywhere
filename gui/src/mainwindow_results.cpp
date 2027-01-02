@@ -406,6 +406,7 @@ void MainWindow::runSearch(bool keep) {
     if ((m_model->isSearching() && !m_keepSelection) || m_typed) keep = false;
     m_typed = false;
     m_searching = true;
+    m_lastStarted.start();
     if (ev::Client::held() && m_resultsKey.isEmpty()) setStatus(I18n::text("Loading..."));
     if (!keep) m_notSelected = 0;
     if (!keep) m_selectionComing = false;

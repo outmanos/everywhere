@@ -956,6 +956,7 @@ private:
     int searchRuleBits() const;
     void searchLive();
     QTimer m_debounce;
+    QElapsedTimer m_lastStarted;  // since the last search began
     bool m_typedByHand = false;  // the search to come is for a text just typed
     bool m_typed = false;  // the list is not that of the text in the search box: that was not searched yet, or could not be
     QTimer m_refresh;
