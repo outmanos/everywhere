@@ -1537,7 +1537,7 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
         static const QRegularExpression readsFiles(
             QStringLiteral("(content|md5|sha1|sha256|crc32?):|(dupe|distinct|unique):[^ ]*(md5|sha1|sha256|crc)"),
             QRegularExpression::CaseInsensitiveOption);
-        m_typed = true;
+        m_typed = m_typedByHand = true;
         if (m_options.searchAsYouType) m_debounce.start(m_search->text().contains(readsFiles) ? qMax(m_options.searchDelayMs, 700) : m_options.searchDelayMs);
         updateTabTitle(m_currentTab);
     });

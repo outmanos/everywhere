@@ -805,7 +805,11 @@ impl Context<'_> {
                     false
                 },
             ),
-            Target::Path if let Some(found) = self.path_by_name(matcher, folded, within) => found,
+            Target::Path | Target::Location
+                if let Some(found) = self.path_contains(matcher, folded, target, within) =>
+            {
+                found
+            }
             Target::Path | Target::Location => {
                 let table = self.paths(folded);
                 self.par_bits(Vec::new, |buf, id| {
@@ -866,48 +870,97 @@ impl Context<'_> {
         }
     }
 
-    /// A path with a folder in it (`E:/Music/one.mp3`), found by its last name: only the entries that have it are looked at,
-    /// and what is in the folders among them comes along. The table of every folder's path, which a change to the index
-    /// lets go, is not needed. None when the last name is too short to find few.
-    fn path_by_name(&self, matcher: &Matcher, folded: bool, within: Option<&Bits>) -> Option<Bits> {
+    /// The entries whose path (or whose folder's path) has the text, without the table of every folder's path, which a change
+    /// to the index lets go: a search like `E:` made it anew each time. The text can end only in a name or at the
+    /// separator behind a folder; whatever is below such an entry has it in its path too.
+    fn path_contains(
+        &self,
+        matcher: &Matcher,
+        folded: bool,
+        target: Target,
+        within: Option<&Bits>,
+    ) -> Option<Bits> {
         let idx = self.idx;
         let Matcher::Contains(needle) = matcher else { return None };
-        let inside = needle.ends_with(b"/");
-        let text = needle.strip_suffix(b"/").unwrap_or(needle);
-        let name = &text[text.iter().rposition(|&c| c == b'/')? + 1..];
-        if name.len() < 3 || name.contains(&0) {
+        if needle.is_empty() || needle.contains(&0) {
             return None;
         }
-        let finder = Finder::new(needle);
-        // Whether its own path has the text, or only what is in it.
-        let hits: Vec<(u32, bool)> = idx
-            .scan(name, !folded, |_| true)
-            .into_par_iter()
-            .filter_map(|id| {
-                let mut path = super::follow::path_text(idx, Some(id), folded);
-                if finder.find(&path).is_some() {
-                    return Some((id, true));
-                }
-                if !inside || !idx.is_dir(id) {
-                    return None;
-                }
-                path.push(b'/');
-                finder.find(&path).map(|_| (id, false))
-            })
-            .collect();
-        let mut found =
-            Bits::from_ids(self.n, &hits.iter().filter(|hit| hit.1).map(|hit| hit.0).collect::<Vec<_>>());
-        if hits.iter().any(|&(id, _)| idx.is_dir(id)) {
-            let above = Bits::from_ids(self.n, &hits.iter().map(|hit| hit.0).collect::<Vec<_>>());
-            found.or(&self.par_bits(
-                || (),
-                |_, id| std::iter::successors(idx.parent(id), |&p| idx.parent(p)).any(|p| above.has(p)),
-            ));
+        let name_of = |id| if folded { idx.name_folded(id) } else { idx.name(id) };
+        // Its own path has the text, or only what is in it has (the text ends at the separator).
+        let (own, above): (Vec<u32>, Vec<u32>) = match needle.iter().rposition(|&c| c == b'/') {
+            None => (idx.scan(needle, !folded, |_| true), Vec::new()),
+            Some(at) => {
+                let inside = at + 1 == needle.len();
+                let text = if inside { &needle[..at] } else { &needle[..] };
+                let cut = text.iter().rposition(|&c| c == b'/');
+                let last = &text[cut.map_or(0, |cut| cut + 1)..];
+                // (Names of roots have separators in them: `/`, `C:/`. There are few.)
+                let fits = |name: &[u8]| match cut {
+                    _ if name.contains(&b'/') => true,
+                    Some(_) if inside => name == last,
+                    Some(_) => name.starts_with(last),
+                    None => name.ends_with(last),
+                };
+                let mut candidates: Vec<u32> = if last.is_empty() {
+                    (0..self.n as u32).filter(|&id| idx.is_dir(id)).collect()
+                } else {
+                    idx.scan(last, !folded, fits)
+                };
+                candidates.extend((0..self.n as u32).filter(|&id| idx.parent(id).is_none()));
+                let finder = Finder::new(needle);
+                let hits: Vec<(u32, bool)> = candidates
+                    .into_par_iter()
+                    .filter_map(|id| {
+                        // As much of the path as the text can reach, from the entry up.
+                        let mut tail = name_of(id).to_vec();
+                        let mut above = idx.parent(id);
+                        while let Some(parent) = above
+                            && tail.len() <= needle.len() + name_of(id).len()
+                        {
+                            let name = name_of(parent);
+                            let mut longer = Vec::with_capacity(name.len() + 1 + tail.len());
+                            longer.extend_from_slice(name);
+                            if name.last() != Some(&b'/') {
+                                longer.push(b'/');
+                            }
+                            longer.extend_from_slice(&tail);
+                            tail = longer;
+                            above = idx.parent(parent);
+                        }
+                        if finder.find(&tail).is_some() {
+                            return Some((id, true));
+                        }
+                        if !inside || !idx.is_dir(id) {
+                            return None;
+                        }
+                        tail.push(b'/');
+                        finder.find(&tail).map(|_| (id, false))
+                    })
+                    .collect();
+                let ids = |own| hits.iter().filter(|hit| hit.1 == own).map(|hit| hit.0).collect();
+                (ids(true), ids(false))
+            }
+        };
+        let own = Bits::from_ids(self.n, &own);
+        // The folders everything below which has the text: an entry comes after the folder it is in.
+        let mut whole = Bits::from_ids(self.n, &above);
+        for id in 0..self.n as u32 {
+            if idx.is_dir(id) && (own.has(id) || idx.parent(id).is_some_and(|parent| whole.has(parent))) {
+                whole.set(id);
+            }
         }
-        if let Some(within) = within {
-            found.and(within);
-        }
-        Some(found)
+        // Of a folder the text ends behind, its own path has the text only when one above it says so.
+        Some(self.par_bits_within(
+            within,
+            || (),
+            |_, id| match (target, idx.parent(id)) {
+                (Target::Location, None) => false,
+                (Target::Location, Some(parent)) => {
+                    own.has(parent) || idx.parent(parent).is_some_and(|folder| whole.has(folder))
+                }
+                (_, parent) => own.has(id) || parent.is_some_and(|parent| whole.has(parent)),
+            },
+        ))
     }
 
     /// The content type or encoding of entry `id`, read from the first bytes of the file.

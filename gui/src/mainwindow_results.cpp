@@ -390,9 +390,15 @@ void MainWindow::runSearch(bool keep) {
     m_debounce.stop();
     // Changing the search while a slow one runs asks first; "Wait" keeps the change and runs it afterwards. The same search
     // in another order just takes its place: a click on a heading is not to be answered with a question.
-    if (!sameButOrder(m_runningPlainKey, viewKey()) && m_model->isSearching() && m_model->searchingFor() > 1000 && !ev::Client::held() && !confirmCancelQuery()) {
-        m_rerunAfter = true;
-        return;
+    // Nor is someone who goes on typing: what they type takes the place of what they had typed.
+    const bool byHand = std::exchange(m_typedByHand, false);
+    if (!sameButOrder(m_runningPlainKey, viewKey()) && m_model->isSearching() && m_model->searchingFor() > 1000 && !ev::Client::held()) {
+        if (byHand) {
+            m_model->cancelSearch();
+        } else if (!confirmCancelQuery()) {
+            m_rerunAfter = true;
+            return;
+        }
     }
     // A refresh, or a new order, while the search for another text is out takes its place: what was selected in the list
     // before is not to be selected in this one either.

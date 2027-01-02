@@ -19,7 +19,7 @@ public:
     explicit CloseButton(QWidget *parent) : QToolButton(parent) {
         setObjectName(QStringLiteral("sidebarClose"));
         setAttribute(Qt::WA_Hover);
-        setFocusPolicy(Qt::NoFocus);
+        setFocusPolicy(Qt::TabFocus);
         setFixedSize(24, 24);
     }
 
@@ -36,6 +36,11 @@ protected:
             painter.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 4, 4);
         } else {
             ink.setAlphaF(0.75);
+        }
+        if (hasFocus()) {
+            painter.setPen(palette().color(QPalette::Highlight));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRoundedRect(QRectF(rect()).adjusted(1.5, 1.5, -1.5, -1.5), 4, 4);
         }
         painter.setPen(QPen(ink, 1.2, Qt::SolidLine, Qt::RoundCap));
         const QPointF middle = QRectF(rect()).center();

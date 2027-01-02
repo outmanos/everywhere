@@ -920,14 +920,15 @@ void section27(WindowTestContext &ctx) {
         const QModelIndex one = window.folderTree()->indexAt(QPoint(30, 5));
         const QPoint at = window.folderTree()->visualRect(one).center();
         const QStringList onFolder = menuOf(window.folderTree(), at, QStringLiteral("Search in Everywhere"));
-        const QString below = window.query();
+        const QString below = window.searchQuery();
         menuOf(window.folderTree(), at, QStringLiteral("Explore in Everywhere"));
-        const QString directly = window.query();
-        if (!below.startsWith(QStringLiteral("infolder:")) || !directly.startsWith(QStringLiteral("parent:")) || onFolder.size() != 5)
+        const QString directly = window.searchQuery();
+        if (!below.contains(QStringLiteral("infolder:")) || !directly.contains(QStringLiteral("parent:")) || onFolder.size() != 5)
             std::printf("  folder menu: \"%s\", \"%s\", \"%s\"\n", qPrintable(onFolder.join(QLatin1Char('|'))), qPrintable(below), qPrintable(directly));
         check(onFolder.size() == 5 && onFolder.first() == QStringLiteral("folderSidebarMenu") && onFolder.last() == QStringLiteral("P&roperties") &&
-                  below.startsWith(QStringLiteral("infolder:")) && directly.startsWith(QStringLiteral("parent:")),
+                  below.contains(QStringLiteral("infolder:")) && directly.contains(QStringLiteral("parent:")) && window.query() == opened,
               "a right click on a folder of the Folders sidebar searches or explores it, and has its Properties");
+        window.folderTree()->clearSelection();
         window.bookmarksDock()->setVisible(dockShown);
         window.foldersDock()->setVisible(foldersShown);
         window.setVisible(windowShown);
@@ -1320,6 +1321,24 @@ void section30(WindowTestContext &ctx) {
             QObject::disconnect(c2);
             check(ran && window.query() == QStringLiteral("ext:rs") && !window.progressBar()->isVisible(), "and the search that waited runs afterwards");
             (void)grew;
+            // Someone who goes on typing is not asked: the new text takes the place of the slow search.
+            asked = 0;
+            window.setCancelAsker([&](bool) {
+                ++asked;
+                return false;
+            });
+            window.setQuery(sizes + QStringLiteral(" content:zr%1x").arg(QDateTime::currentMSecsSinceEpoch()));
+            window.runSearch();
+            waited.restart();
+            while (waited.elapsed() < 1300 && model->isSearching()) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            const bool slow = model->isSearching();
+            window.searchBox()->setText(QStringLiteral("ext:toml"));
+            waited.restart();
+            while (waited.elapsed() < 5000 && (model->isSearching() || model->rowCount() == 0 || !model->index(0, ResultModel::Name).data().toString().endsWith(QLatin1String(".toml"))))
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            if (!slow) std::printf("ok: (the second slow search ended within a second, so typing over it was not tried)\n");
+            else check(asked == 0 && waited.elapsed() < 3000, "typing on takes the place of a slow search without a question");
+            window.setCancelAsker([](bool) { return true; });
             }
         }
         window.setQuery(QString());
@@ -1886,7 +1905,7 @@ void section33(WindowTestContext &ctx) {
             const QString sidebarFolder = QStringLiteral("/usr");
 #endif
             window.showFolderContents(sidebarFolder);
-            check(window.searchBox()->text() == QStringLiteral("parent:\"") + sidebarFolder + QLatin1Char('"'), "a folder clicked in the Folders sidebar searches what is directly in it");
+            check(window.searchBox()->text() == QStringLiteral("infolder:\"") + sidebarFolder + QLatin1Char('"'), "a folder shown without the Folders sidebar is searched with its subfolders");
             window.setQuery(QString());
         }
         // The Search menu in E0's order, and Advanced Search building queries.

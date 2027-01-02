@@ -4454,3 +4454,73 @@ fn a_text_says_whether_it_asks_for_properties() {
         assert!(!asks(text), "{text}");
     }
 }
+
+/// A text that is looked for in paths is found without the table of every folder's path: the same entries as by looking at
+/// each path in full.
+#[test]
+fn a_text_in_paths_is_found_as_by_looking_at_every_path() {
+    let parts = ["a", "b", "ab", "foo", "Foo.txt", "ba", "x e:", "e", "fo", "o.b"];
+    let mut random = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = |n: usize| {
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        (random >> 20) as usize % n
+    };
+    for root in ["/", "E:/", "C:/"] {
+        let mut b = IndexBuilder::new();
+        let mut folders = vec![b.push(root.as_bytes(), NO_PARENT, 0, 0, FLAG_DIR).unwrap()];
+        for i in 0..400 {
+            let folder = folders[next(folders.len())];
+            let name = format!(
+                "{}{}",
+                parts[next(parts.len())],
+                if next(3) == 0 { i.to_string() } else { String::new() }
+            );
+            let dir = next(3) == 0;
+            let id = b.push(name.as_bytes(), folder, 0, 0, if dir { FLAG_DIR } else { 0 }).unwrap();
+            if dir {
+                folders.push(id);
+            }
+        }
+        let index = b.build();
+        let whole = |id: u32| {
+            let mut path = String::from_utf8(index.name(id).to_vec()).unwrap();
+            let mut above = index.parent(id);
+            while let Some(parent) = above {
+                let name = std::str::from_utf8(index.name(parent)).unwrap();
+                path = format!("{name}{}{path}", if name.ends_with('/') { "" } else { "/" });
+                above = index.parent(parent);
+            }
+            path
+        };
+        let paths: Vec<(u32, String)> = (0..index.len() as u32).map(|id| (id, whole(id))).collect();
+        let mut texts: Vec<String> =
+            ["e:", "/", "e:/", "/a", "a/", "/f", "oo/", "foo", "b/a", "e:/fo", "/ab/", "Foo.txt", "/foo/"]
+                .map(String::from)
+                .into();
+        for _ in 0..300 {
+            let path = &paths[next(paths.len())].1;
+            let from = next(path.len());
+            texts.push(path[from..(from + 1 + next(9)).min(path.len())].to_string());
+        }
+        for text in texts.iter().filter(|text| !text.contains(' ')) {
+            for case in [false, true] {
+                let opts = QueryOptions { match_path: true, match_case: case, ..QueryOptions::default() };
+                let fold = |text: &str| if case { text.to_string() } else { text.to_lowercase() };
+                let wanted: Vec<u32> = paths
+                    .iter()
+                    .filter(|(_, path)| fold(path).contains(&fold(text)))
+                    .map(|&(id, _)| id)
+                    .collect();
+                let bits = index.query(&format!("path:\"{text}\""), &opts).unwrap();
+                // (A text that ends with a separator leaves the roots out: see `Leaf::Root`.)
+                let wanted: Vec<u32> = wanted
+                    .into_iter()
+                    .filter(|&id| !text.ends_with('/') || index.parent(id).is_some())
+                    .collect();
+                assert_eq!(bits, wanted, "{text:?} in {root}, case {case}");
+            }
+        }
+    }
+}

@@ -320,6 +320,8 @@ fn run() -> Res<()> {
                 let mut times = Vec::new();
                 let mut count = 0;
                 let mut check = 0u64;
+                // The first has to make what the later ones find kept, as after a change to the index.
+                let mut first = 0.0;
                 for run in 0..runs + 3 {
                     let t = Instant::now();
                     let hits = idx.query(text, &opts)?;
@@ -329,13 +331,16 @@ fn run() -> Res<()> {
                     check = hits
                         .iter()
                         .fold(0u64, |a, &id| a.wrapping_mul(1_000_003).wrapping_add(u64::from(id)));
+                    if run == 0 {
+                        first = took;
+                    }
                     if run >= 3 {
                         times.push(took);
                     }
                 }
                 times.sort_by(|a, b| a.total_cmp(b));
                 println!(
-                    "{:<26} {:>9.2} ms  p95 {:>8.2}  [{} results, check {:016x}]",
+                    "{:<26} {:>9.2} ms  p95 {:>8.2}  first {first:>8.2}  [{} results, check {:016x}]",
                     text,
                     times[times.len() / 2],
                     times[(times.len() - 1) * 95 / 100],
