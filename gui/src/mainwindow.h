@@ -54,6 +54,7 @@ class QProgressBar;
 class QListView;
 class QAbstractItemView;
 class QAbstractItemDelegate;
+class RenameField;
 class QToolButton;
 
 class MainWindow : public QMainWindow {
@@ -360,6 +361,26 @@ public:
     int m_hotRow = -1, m_hotColumn = -1;  // under the mouse in the list
     QPointF m_pressedAt;  // the last press in the list, on the screen
     bool onContents(const QPoint &at) const;
+    QRect contentsOf(const QAbstractItemView *view, const QModelIndex &index, bool icon) const;
+    // Renaming in the list (inlinerename.cpp).
+    void setupRenaming();
+    bool renameInPlace(const ev::Row &row, const QString &typed = {});  // false when its name is not on the screen
+    bool placeRenameField();
+    int rowNear(int was, const QByteArray &path) const;
+    void followRenameField(bool scrolled);
+    void endRename(bool keep);
+    void dropRenameField();
+    QTimer m_renameFollow;
+    bool m_scrolledByHand = false;
+    void renameByClick(const QEvent *event, const QWidget *viewport);
+    QPointer<RenameField> m_renameField;
+    int m_renameRow = -1;
+    QByteArray m_renamePath, m_renamedTo;  // the file that is renamed, and the last one with its new path
+    QElapsedTimer m_renamedAt;
+    QTimer m_renameTimer;
+    QByteArray m_renameClick;  // the file that was clicked again
+    QPoint m_renameFrom;
+    QElapsedTimer m_listFocused;
     bool detailsMouse(QMouseEvent *event);
     bool m_rubbing = false;
     QPoint m_rubberOrigin;  // the origin is in the list's own coordinates (scrolled away)
@@ -371,8 +392,18 @@ public:
     void makeTargetCommands();
     void makeWindowCommands();
     void runCustomCommand(const QString &name);
-    QString m_folderPath;  // the folder the Folders sidebar last showed
-    bool m_foldersSubfolders = false;  // with what is in the folders under it
+    QString m_folderPath;  // the folder written into the search by -explore
+    // What is chosen in the Folders sidebar: it narrows the search while the sidebar shows, beside the search box.
+    QStringList m_folders;
+    bool m_foldersSubfolders = true;  // with what is in the folders under them
+    bool m_subfoldersAsked = false;   // by the command line, for the -explore that follows
+    bool m_foldersShown = false, m_choosingFolders = false;
+    QString m_folderSought;  // the folder the tree is to show once the one it is in has been read
+    class QCheckBox *m_subfoldersBox = nullptr;
+    void setFoldersSubfolders(bool on);
+    void showChosenFolders();
+    QString foldersTerm() const;
+    QString foldersTitle(const QStringList &folders) const;
     void copyColumnValue(bool hot);
     ev::Ranges actionRanges() const;
     void stepBookmark(int by);

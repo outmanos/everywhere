@@ -1196,6 +1196,25 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
         o.showPreview = on;
         keepOptions(o);
     });
+    {
+        // Everywhere's own (Everything has no split view): the commands of the keyboard list, where they can be found.
+        QMenu *split = view->addMenu(QStringLiteral("Split View"));
+        QHash<QString, QAction *> own;
+        for (const auto &[group, action] : std::as_const(m_hiddenGroups))
+            if (group == QLatin1String("Split View")) own.insert(action->text(), action);
+        QAction *right = own.value(QStringLiteral("Split Right")), *down = own.value(QStringLiteral("Split Down"));
+        QAction *close = own.value(QStringLiteral("Close Pane")), *merge = own.value(QStringLiteral("Merge All Panes"));
+        split->addActions({right, down});
+        split->addSeparator();
+        split->addActions({close, merge});
+        connect(split, &QMenu::aboutToShow, this, [=, this] {
+            right->setEnabled(splitPermitted(m_host, Qt::Horizontal, nullptr));
+            down->setEnabled(splitPermitted(m_host, Qt::Vertical, nullptr));
+            for (QAction *a : {close, merge}) a->setEnabled(paneCount() > 1);
+        });
+        // Their keys go on working when the menu is closed.
+        connect(split, &QMenu::aboutToHide, this, [=] { for (QAction *a : {right, down, close, merge}) a->setEnabled(true); });
+    }
     view->addSeparator();
     {
         const struct { const char *title; int mode; int key; } modes[] = {
@@ -1635,6 +1654,7 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
         if (!m_searching || m_model->isUpdating()) m_hasPicked = false;
         else if (m_quietSearch && m_model->isSearching()) notePicked();
     });
+    setupRenaming();
     m_hoverSelect.setSingleShot(true);
     m_hoverSelect.setInterval(QApplication::doubleClickInterval());
     connect(&m_hoverSelect, &QTimer::timeout, this, [this] {
@@ -1710,6 +1730,8 @@ MainWindow::MainWindow(const QString &socketPath, QWidget *parent, bool secondar
     // The state has this too, and one kept by 1.0.0 says no.
     m_view->horizontalHeader()->setSectionsMovable(true);
     restoreState(settings.state(QStringLiteral("dockState")));
+    // Up to 1.0.1 a sidebar could be a window of its own.
+    for (QDockWidget *dock : {m_foldersDock, m_bookmarksDock, m_filtersDock}) if (dock->isFloating()) dock->setFloating(false);
     applyOptions(m_options);
     m_sortColumn = m_options.sortColumn;
     m_sortOrder = static_cast<Qt::SortOrder>(m_options.sortOrder);
@@ -1738,6 +1760,7 @@ QString MainWindow::tabText(int index) const { return m_tabs->tabText(index); }
 void writeTab(QSettings &settings, const TabState &t) {
     settings.setValue(QStringLiteral("query"), t.query);
     settings.setValue(QStringLiteral("findDuplicates"), t.findDuplicates);
+    settings.setValue(QStringLiteral("foldersSubfolders"), t.foldersSubfolders);
     settings.setValue(QStringLiteral("filter"), t.filter);
     settings.setValue(QStringLiteral("matchOptions"), t.matchOptions);
     settings.setValue(QStringLiteral("matchCase"), t.matchCase);
@@ -1757,6 +1780,7 @@ QVector<TabState> readTabs(AppSettings &settings, const QString &array, int filt
         t.query = settings.value(QStringLiteral("query")).toString();
         t.findDuplicates = settings.value(QStringLiteral("findDuplicates")).toString();
         if (!validDuplicateProperty(t.findDuplicates)) t.findDuplicates.clear();
+        t.foldersSubfolders = settings.value(QStringLiteral("foldersSubfolders"), true).toBool();
         t.filter = qBound(0, settings.value(QStringLiteral("filter")).toInt(), filterCount - 1);
         t.matchOptions = qBound(0, settings.value(QStringLiteral("matchOptions")).toInt(), 31);
         t.matchCase = settings.value(QStringLiteral("matchCase")).toBool();
@@ -1815,6 +1839,8 @@ void MainWindow::saveTabState() {
     TabState &t = m_states[m_currentTab];
     t.query = m_search->text();
     t.findDuplicates = m_findDuplicates;
+    t.folders = m_folders;
+    t.foldersSubfolders = m_foldersSubfolders;
     t.filter = m_filter->currentIndex();
     t.matchOptions = matchOptionBits(false);
     t.matchCase = m_matchCase->isChecked();
@@ -1847,6 +1873,7 @@ QString MainWindow::viewKey() const {
 
 void MainWindow::loadTabState(int index) {
     applyTabState(m_states[index]);
+    showChosenFolders();
     updateTabTitle(index);
 }
 
@@ -1854,6 +1881,8 @@ void MainWindow::loadTabState(int index) {
 void MainWindow::applyTabState(const TabState &state) {
     TabState t = state;
     m_findDuplicates = t.findDuplicates;
+    m_folders = t.folders;
+    m_foldersSubfolders = t.foldersSubfolders;
     t.filter = qBound(0, t.filter, qMax(0, m_filter->count() - 1));
     {
         const QSignalBlocker a(m_search), b(m_filter), c(m_matchCase), d(m_wholeWord), e(m_matchPath), f(m_regex);
@@ -1881,11 +1910,11 @@ void MainWindow::applyTabState(const TabState &state) {
 
 void MainWindow::updateTabTitle(int index) {
     if (index < 0 || index >= m_tabs->count() || m_switching) return;
-    QString text = m_search->text().trimmed();
-    if (text.isEmpty()) text = I18n::text("New Tab");
+    TabState now;
+    now.query = m_search->text();
+    now.folders = m_folders;
     m_tabs->setTabToolTip(index, fullQuery());
-    if (text.size() > 24) text = text.left(23) + QChar(0x2026);
-    m_tabs->setTabText(index, text);
+    m_tabs->setTabText(index, tabTitleFor(now));
 }
 
 void MainWindow::updateTabBarVisible() {

@@ -989,6 +989,11 @@ int windowTest(const QString &socket) {
             });
             poll.start(50);
             window.runCommand(command);
+            if (auto *field = window.findChild<QLineEdit *>(QStringLiteral("renameField"))) {
+                asked = field->text();
+                QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+                QCoreApplication::sendEvent(field, &escape);
+            }
             return asked;
         };
         check(askedToRename(QStringLiteral("Result List/Hot Item/Rename")) == hotName, "Hot Item > Rename asks about the item under the mouse, not the current one");

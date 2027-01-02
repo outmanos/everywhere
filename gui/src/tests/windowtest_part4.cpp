@@ -2775,7 +2775,7 @@ void section61(WindowTestContext &ctx) {
         QTemporaryDir place(QDir::fromNativeSeparators(qEnvironmentVariable("EVERYWHERE_TEST_FOLDER", QDir::homePath())) + QStringLiteral("/explore-test-XXXXXX"));
         const QString root = place.path();
         QDir(root).mkpath(QStringLiteral("inner/deeper"));
-        auto *tree = qobject_cast<QTreeView *>(window.foldersDock()->widget());
+        auto *tree = window.foldersDock()->findChild<QTreeView *>();
         auto *folders = tree ? qobject_cast<QFileSystemModel *>(tree->model()) : nullptr;
         auto chosen = [&] { return folders && tree->currentIndex().isValid() ? folders->filePath(tree->currentIndex()) : QString(); };
         const auto same = [](const QString &a, const QString &b) { return QDir::cleanPath(a).compare(QDir::cleanPath(b), Qt::CaseInsensitive) == 0; };

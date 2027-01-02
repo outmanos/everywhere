@@ -352,9 +352,9 @@ void section36(WindowTestContext &ctx) {
         dialog.showPage(3);
         QCheckBox *exclude = nullptr;
         for (QCheckBox *box : stack->currentWidget()->findChildren<QCheckBox *>()) if (box->text() == QLatin1String("Do not select &extension when renaming")) exclude = box;
-        check(exclude && !exclude->isChecked(), "Do not select extension shows the inverse of the existing selection setting");
-        if (exclude) exclude->setChecked(true);
-        check(!dialog.options().selectExtensionWhenRenaming, "the canonical negative caption preserves the actual rename behavior");
+        check(exclude && exclude->isChecked(), "Do not select extension shows the inverse of the existing selection setting");
+        if (exclude) exclude->setChecked(false);
+        check(dialog.options().selectExtensionWhenRenaming, "the canonical negative caption preserves the actual rename behavior");
         ResultModel::setDisplay(Options::SizeMegabytes, 0, false);
         ResultModel::setStandards(0, QString());
         check(ResultModel::formatSize(1048577) == QLatin1String("2 MB") && ResultModel::formatSize(0) == QLatin1String("0 MB"), "MB sizes round upward in the chosen unit");

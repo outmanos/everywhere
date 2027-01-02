@@ -234,27 +234,19 @@ void section66(WindowTestContext &ctx) {
             window.applyOptions(o);
             window.selectOnly(0);
             view->setCurrentIndex(model->index(0, ResultModel::Name));
-            QString selected = QStringLiteral("(no dialog)");
-            QTimer poll;
-            QObject::connect(&poll, &QTimer::timeout, [&] {
-                QDialog *dialog = nullptr;
-                for (QWidget *w : QApplication::topLevelWidgets())
-                    if (auto *d = qobject_cast<QDialog *>(w); d && d->isVisible()) dialog = d;
-                if (!dialog) return;
-                if (qobject_cast<QInputDialog *>(dialog)) {
-                    if (auto *edit = dialog->findChild<QLineEdit *>()) selected = edit->selectedText();
-                } else {
-                    selected = QStringLiteral("(%1: %2)").arg(QString::fromLatin1(dialog->metaObject()->className()), dialog->windowTitle());
-                }
-                poll.stop();
-                dialog->reject();
-            });
-            poll.start(50);
-            if (!window.runCommand(QStringLiteral("File/Rename"))) selected = QStringLiteral("(no command)");
-            poll.stop();
+            QString selected = QStringLiteral("(no field)");
+            if (!window.runCommand(QStringLiteral("File/Rename"))) return QStringLiteral("(no command)");
+            if (auto *edit = window.findChild<QLineEdit *>(QStringLiteral("renameField"))) {
+                selected = edit->selectedText();
+                QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+                QCoreApplication::sendEvent(edit, &escape);
+                QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            }
             return selected;
         };
-        const QString plain = renameSelection(false), whole = renameSelection(true);
+        const QString plain = renameSelection(false);
+        QCoreApplication::processEvents();
+        const QString whole = renameSelection(true);
         const QString stem = firstName.left(firstName.lastIndexOf(QLatin1Char('.')));
         if (plain != stem || whole != firstName) std::printf("  rename: without the extension '%s', with it '%s'\n", qPrintable(plain), qPrintable(whole));
         check(plain == stem && whole == firstName, "Do not select extension when renaming selects only the name before the extension");

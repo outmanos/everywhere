@@ -1107,17 +1107,19 @@ void section28(WindowTestContext &ctx) {
                 QSettings old(folder.filePath(QStringLiteral("old.conf")), QSettings::IniFormat);
                 old.setValue(QStringLiteral("options/dateFormat"), 0);
                 old.setValue(QStringLiteral("options/dragAction"), 0);
+                old.setValue(QStringLiteral("options/selectExtensionWhenRenaming"), true);
                 Options o = Options::loadFrom(old);
-                const bool moved = o.dateFormat == Options().dateFormat && o.dragAction == Options().dragAction;
+                const bool moved = !o.selectExtensionWhenRenaming && o.dateFormat == Options().dateFormat && o.dragAction == Options().dragAction;
                 o.dateFormat = 0;
                 o.dragAction = 0;
+                o.selectExtensionWhenRenaming = true;
                 o.saveTo(old);
                 const Options kept = Options::loadFrom(old);
                 old.remove(QStringLiteral("options/systemDefaults"));
                 old.setValue(QStringLiteral("options/dateFormat"), 2);
                 old.setValue(QStringLiteral("options/dragAction"), 1);
                 const Options chosen = Options::loadFrom(old);
-                check(moved && kept.dateFormat == 0 && kept.dragAction == 0 && chosen.dateFormat == 2 && chosen.dragAction == 1,
+                check(moved && kept.selectExtensionWhenRenaming && kept.dateFormat == 0 && kept.dragAction == 0 && chosen.dateFormat == 2 && chosen.dragAction == 1,
                       "saved defaults of 1.0.0 become the system's way once, and what was chosen stays");
             }
             {
@@ -1836,10 +1838,10 @@ void section33(WindowTestContext &ctx) {
             };
             QMenu *view = window.menuBar()->actions()[2]->menu();
             check(names(view) == QStringList({QStringLiteral("Menu Bar"), QStringLiteral("Filter Bar"), QStringLiteral("Status Bar"), QString(), QStringLiteral("Folders"), QStringLiteral("Bookmarks"), QStringLiteral("Filters"),
-                                              QStringLiteral("Preview"), QString(), QStringLiteral("Extra Large Thumbnails"), QStringLiteral("Large Thumbnails"), QStringLiteral("Medium Thumbnails"),
+                                              QStringLiteral("Preview"), QStringLiteral("Split View"), QString(), QStringLiteral("Extra Large Thumbnails"), QStringLiteral("Large Thumbnails"), QStringLiteral("Medium Thumbnails"),
                                               QStringLiteral("Details"), QString(), QStringLiteral("Window Size"), QStringLiteral("Zoom"), QString(), QStringLiteral("Sort By"), QStringLiteral("Refresh"), QString(),
                                               QStringLiteral("Theme"), QStringLiteral("On Top")}),
-                  "the View menu has E0's entries in E0's order");
+                  "the View menu has E0's entries in E0's order, with the split view after the panes");
             QMap<QString, QStringList> sub;
             for (QAction *a : view->actions())
                 if (a->menu()) sub[QString(a->text()).remove(QLatin1Char('&'))] = names(a->menu());

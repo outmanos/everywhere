@@ -37,7 +37,10 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QDesktopServices>
+#include <QCheckBox>
 #include <QComboBox>
+#include <QDockWidget>
+#include <QToolButton>
 #include <QPushButton>
 #include <QDialog>
 #include <QStandardPaths>
@@ -815,12 +818,147 @@ void section90(WindowTestContext &ctx) {
         if (!entries.contains(I18n::text("Rena&me"))) wrong << R + QStringLiteral("Context Menu");
         report("duplicates are looked for by name or size, and the menu of the selected file opens");
     }
+    // Renaming in the list itself.
+    {
+        fresh();
+        window.activateWindow();
+        QApplication::setActiveWindow(&window);
+        const auto field = [&] { return window.findChild<QLineEdit *>(QStringLiteral("renameField")); };
+        const auto open = [&] { return field() && !field()->isReadOnly(); };
+        const auto key = [&](int code) {
+            QKeyEvent press(QEvent::KeyPress, code, Qt::NoModifier);
+            if (QWidget *to = field()) QCoreApplication::sendEvent(to, &press);
+            pump();
+        };
+        const auto onDisk = [&](const QString &what) { return QFile::exists(dir + QLatin1Char('/') + what); };
+        const auto listed = [&](int row, const QString &what) { return until([&] { const ev::Row *r = model->loadedRow(row); return r && ev::decodePath(r->name()) == what; }); };
+        run(F + QStringLiteral("Rename"));
+        ctx.check(open() && field()->hasFocus() && field()->text() == name(10) && field()->selectedText() == QStringLiteral("f010") && view->visualRect(model->index(10, 0)).contains(field()->geometry().center()) && !QApplication::activeModalWidget(),
+                  "Rename puts a field over the name in the list, with the name selected and the extension not");
+        QKeyEvent forCommands(QEvent::ShortcutOverride, Qt::Key_Delete, Qt::NoModifier);
+        forCommands.ignore();
+        if (open()) QCoreApplication::sendEvent(field(), &forCommands);
+        ctx.check(forCommands.isAccepted(), "no key is a command of the window while a name is typed");
+        if (open()) field()->setText(QStringLiteral("f010 new.txt"));
+        key(Qt::Key_Escape);
+        ctx.check(!open() && onDisk(name(10)) && view->hasFocus(), "Escape leaves the name as it was");
+        Options filePart = quiet;
+        filePart.selectExtensionWhenRenaming = true;
+        window.applyOptions(filePart);
+        run(F + QStringLiteral("Rename"));
+        ctx.check(open() && field()->selectedText() == name(10), "without the option for it the extension is selected too");
+        key(Qt::Key_Escape);
+        window.applyOptions(quiet);
+        run(F + QStringLiteral("Rename"));
+        if (open()) field()->setText(QStringLiteral("f010 new.txt"));
+        const int steps = window.undoCount();
+        key(Qt::Key_Return);
+        ctx.check(onDisk(QStringLiteral("f010 new.txt")) && !onDisk(name(10)) && !open() && window.undoCount() == steps + 1, "Enter renames the file");
+        ctx.check(listed(10, QStringLiteral("f010 new.txt")) && until([&] { return !field() && selected() == QList<int>{10}; }), "the list has the new name, and the file is still selected");
+        window.undo();
+        ctx.check(onDisk(name(10)) && listed(10, name(10)), "and Undo gives the old one back");
+        // Tab goes on with the next file, and F2 changes what is selected.
+        window.selectOnly(20);
+        run(F + QStringLiteral("Rename"));
+        QStringList parts{open() ? field()->selectedText() : QString()};
+        for (int i = 0; i < 3; ++i) key(Qt::Key_F2), parts << (open() ? field()->selectedText() : QString());
+        ctx.check(parts == QStringList({QStringLiteral("f020"), QStringLiteral("txt"), name(20), QStringLiteral("f020")}), "F2 selects the name, the extension or both");
+        if (open()) field()->setText(QStringLiteral("f020 a.txt"));
+        key(Qt::Key_Tab);
+        const bool second = open() && field()->text() == name(21) && selected() == QList<int>{21};
+        key(Qt::Key_Backtab);
+        ctx.check(second && onDisk(QStringLiteral("f020 a.txt")) && open() && selected() == QList<int>{20}, "Tab renames and goes on with the next file, Shift+Tab with the one before");
+        key(Qt::Key_Escape);
+        window.undo();
+        listed(20, name(20));
+        // The list is read again and scrolls by itself while a name is typed; only the user's scrolling ends it.
+        window.selectOnly(30);
+        run(F + QStringLiteral("Rename"));
+        if (open()) field()->setText(QStringLiteral("f030 b.txt"));
+        write(dir + QStringLiteral("/a new one.dat"), "x");
+        until([&] { return model->rowCount() == 101; });
+        window.refreshKeepingSelection();
+        until([&] { return !model->isSearching(); });
+        pump(50);
+        view->verticalScrollBar()->setValue(view->verticalScrollBar()->value() + 1);
+        pump(50);
+        const QPoint on = open() ? field()->geometry().center() : QPoint();
+        const ev::Row *under = model->loadedRow(view->indexAt(on).row());
+        ctx.check(open() && field()->text() == QStringLiteral("f030 b.txt") && under && ev::decodePath(under->name()) == name(30), "the field stays with its file when the list changes and moves");
+        QWheelEvent wheel(QPointF(on), view->viewport()->mapToGlobal(QPointF(on)), QPoint(), QPoint(0, -120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QCoreApplication::sendEvent(view->viewport(), &wheel);
+        pump(50);
+        ctx.check(!open() && onDisk(QStringLiteral("f030 b.txt")), "scrolling away keeps what was typed");
+        window.undo();
+        QFile::remove(dir + QStringLiteral("/a new one.dat"));
+        until([&] { return model->rowCount() == 100; });
+        listed(30, name(30));
+        // A name that is taken: it is said, and what was typed can be put right.
+        window.selectOnly(10);
+        run(F + QStringLiteral("Rename"));
+        if (open()) field()->setText(name(11));
+        bool said = false;
+        QTimer poll;
+        QObject::connect(&poll, &QTimer::timeout, [&] { if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) { said = true; box->accept(); } });
+        poll.start(20);
+        key(Qt::Key_Return);
+        until([&] { return said && open(); });
+        poll.stop();
+        ctx.check(said && open() && field()->text() == name(11) && onDisk(name(10)), "a name that is taken is said, and the field comes back with what was typed");
+        key(Qt::Key_Escape);
+        // The mouse. (The first click gives the list the keyboard.)
+        const auto press = [&](QAbstractItemView *in, QPoint on, QEvent::Type type) {
+            QMouseEvent event(type, QPointF(on), in->viewport()->mapToGlobal(QPointF(on)), Qt::LeftButton, type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(in->viewport(), &event);
+        };
+        const auto click = [&](QAbstractItemView *in, QPoint on) { press(in, on, QEvent::MouseButtonPress), press(in, on, QEvent::MouseButtonRelease); };
+        const int wait = QApplication::doubleClickInterval() + 200;
+        const auto text = [&](int row) { const QRect cell = view->visualRect(model->index(row, 0)); return QPoint(cell.left() + 34, cell.center().y()); };
+        window.activateWindow();
+        QApplication::setActiveWindow(&window);
+        view->setFocus();
+        pump(200);
+        window.selectOnly(10);
+        click(view, text(12));
+        pump(wait);
+        const bool first = open();
+        click(view, text(12));
+        const bool atOnce = open();
+        pump(wait);
+        ctx.check(!first && !atOnce && open() && field()->text() == name(12), "a click on the name of the file that is selected renames it, and the one that selects it does not");
+        if (open()) field()->setText(QStringLiteral("f012 left.txt"));
+        click(view, text(14));
+        ctx.check(!open() && onDisk(QStringLiteral("f012 left.txt")), "a click elsewhere keeps what was typed");
+        window.undo();
+        listed(12, name(12));
+        window.selectOnly(14);
+        pump(200);
+        click(view, text(14));
+        QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+        QCoreApplication::sendEvent(view, &down);
+        pump(wait);
+        const bool byKey = open();
+        window.selectOnly(14);
+        const QRect cell = view->visualRect(model->index(14, 0));
+        click(view, QPoint(cell.right() - 4, cell.center().y()));
+        pump(wait);
+        ctx.check(!byKey && !open(), "a key after the click, or a click beside the name, renames nothing");
+        // Among the thumbnails.
+        window.setThumbnailSize(96);
+        pump(100);
+        window.selectOnly(10);
+        run(F + QStringLiteral("Rename"));
+        ctx.check(open() && field()->parentWidget() == window.grid()->viewport() && window.grid()->visualRect(model->index(10, 0)).contains(field()->geometry()), "among the thumbnails the field is under the picture");
+        key(Qt::Key_Escape);
+        window.setThumbnailSize(0);
+        pump();
+    }
     // Dialogs: each opens one, with a title of its own.
     {
         fresh();
         hover(20);
         QHash<QString, QString> titles;
-        const QString open[] = {F + QStringLiteral("Open File List..."), F + QStringLiteral("Export..."), F + QStringLiteral("Properties"), F + QStringLiteral("Rename"), F + QStringLiteral("Set Run Count..."),
+        const QString open[] = {F + QStringLiteral("Open File List..."), F + QStringLiteral("Export..."), F + QStringLiteral("Properties"), F + QStringLiteral("Set Run Count..."),
             R + QStringLiteral("Hot Item/Rename"), R + QStringLiteral("Hot Item/Properties"), R + QStringLiteral("Parent/Rename"), R + QStringLiteral("Parent/Properties"), R + QStringLiteral("Hot Item Parent/Rename"),
             R + QStringLiteral("Hot Item Parent/Properties"), QStringLiteral("Edit/Undo History..."), QStringLiteral("Edit/Copy to Folder..."), QStringLiteral("Edit/Move to Folder..."), QStringLiteral("Edit/Find and Select..."),
             QStringLiteral("Edit/Advanced Copy to Folder..."), QStringLiteral("Edit/Advanced Move to Folder..."), QStringLiteral("Edit/Advanced Rename..."), QStringLiteral("Edit/Set File Time..."), QStringLiteral("History/Find Search History..."),
@@ -945,18 +1083,77 @@ void section90(WindowTestContext &ctx) {
         const QModelIndex sub = folders->index(dir + QStringLiteral("/sub"));
         until([&] { return folders->canFetchMore(sub.parent()) || folders->rowCount(sub.parent()) > 0; }, 1000);
         tree->setCurrentIndex(sub);
-        does(QStringLiteral("Folders/Up One Dir"), [&] { return folders->filePath(tree->currentIndex()) == dir && window.query().contains(shown); });
-        const QString before = window.query();
-        does(QStringLiteral("Folders/Toggle Subfolders"), [&] { return window.query() != before; });
-        does(QStringLiteral("Folders/Toggle Subfolders"), [&] { return window.query() == before; });
+        does(QStringLiteral("Folders/Up One Dir"), [&] { return folders->filePath(tree->currentIndex()) == dir && window.searchQuery().contains(shown); });
+        const QString before = window.searchQuery();
+        does(QStringLiteral("Folders/Toggle Subfolders"), [&] { return window.searchQuery() != before; });
+        does(QStringLiteral("Folders/Toggle Subfolders"), [&] { return window.searchQuery() == before; });
         dialogOf(QStringLiteral("Folders/New Folder"), [](QDialog *d) {
             if (auto *ask = qobject_cast<QInputDialog *>(d)) ask->setTextValue(QStringLiteral("made here"));
             d->accept();
         });
         if (!QFileInfo(dir + QStringLiteral("/made here")).isDir()) wrong << QStringLiteral("Folders/New Folder");
         does(QStringLiteral("Folders/Clear Selection"), [&] { return !tree->currentIndex().isValid() && !tree->selectionModel()->hasSelection(); });
-        window.foldersDock()->hide();
         report("the commands of the Folders sidebar go up, take subfolders in, make a folder and let go of it");
+        // What is chosen narrows the search, which keeps its text; every tab has its own folders.
+        const QAbstractItemModel *list = model;
+        write(dir + QStringLiteral("/sub/below.txt"), "x");
+        window.setQuery(QStringLiteral("file:"));
+        tree->setCurrentIndex(folders->index(dir + QStringLiteral("/sub")));  // (`sub` is from before a folder was made beside it)
+        auto *box = window.foldersDock()->findChild<QCheckBox *>(QStringLiteral("includeSubfolders"));
+        const auto named = [&] { QStringList names; for (int r = 0; r < list->rowCount() && r < 50; ++r) names << list->index(r, ResultModel::Name).data().toString(); return names; };
+        const bool inside = until([&] { return named().contains(QStringLiteral("below.txt")); });
+        tree->setCurrentIndex(folders->index(dir));
+        const bool below = box && box->isChecked() && until([&] { return named().contains(QStringLiteral("below.txt")) && named().contains(name(20)); });
+        if (box) box->click();
+        const bool direct = until([&] { return named().contains(name(20)) && !named().contains(QStringLiteral("below.txt")); });
+        if (!inside || !below || !direct) std::printf("  folders: %d %d %d, %s, %d rows: %s\n", inside, below, direct, qPrintable(window.searchQuery()), list->rowCount(), qPrintable(named().join(QLatin1Char(' ')).left(300)));
+        ctx.check(inside && below && direct && window.query() == QLatin1String("file:"), "a folder chosen in the sidebar narrows the search, with or without its subfolders, and the search box stays");
+        if (box) box->click();
+        window.newTab();
+        const bool fresh = !tree->selectionModel()->hasSelection() && !window.searchQuery().contains(shown);
+        window.closeTab(window.tabCount() - 1);
+        ctx.check(fresh && folders->filePath(tree->currentIndex()) == dir && window.searchQuery().contains(shown), "every tab has its own folders");
+        window.foldersDock()->hide();
+        const bool nothing = !window.searchQuery().contains(shown);
+        window.foldersDock()->show();
+        ctx.check(nothing && window.searchQuery().contains(shown), "folders narrow the search only while the sidebar shows");
+        tree->clearSelection();
+        // The panes: one title, one close button, and never a window of their own.
+        bool same = true;
+        for (QDockWidget *dock : {window.foldersDock(), window.bookmarksDock(), window.filtersDock()}) {
+            dock->show();
+            auto *close = dock->findChild<QToolButton *>(QStringLiteral("sidebarClose"));
+            same = same && close && !(dock->features() & QDockWidget::DockWidgetFloatable) && !dock->isFloating();
+            if (close) close->click();
+            same = same && dock->isHidden();
+        }
+        ctx.check(same, "a sidebar is closed by its button and is no window of its own");
+        QDockWidget *upper = window.foldersDock(), *lower = window.filtersDock();
+        const QByteArray layout = window.saveState();
+        upper->show();
+        lower->show();
+        pump(50);
+        QWidget *title = upper->titleBarWidget();
+        const auto mouse = [&](QEvent::Type type, const QPoint &global) {
+            QMouseEvent e(type, QPointF(title->mapFromGlobal(global)), QPointF(global), type == QEvent::MouseMove ? Qt::NoButton : Qt::LeftButton, type == QEvent::MouseButtonRelease ? Qt::NoButton : Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(title, &e);
+            pump(30);
+        };
+        const int before2 = upper->y() - lower->y();
+        mouse(QEvent::MouseButtonPress, title->mapToGlobal(QPoint(20, 10)));
+        mouse(QEvent::MouseMove, lower->mapToGlobal(QPoint(20, lower->height() - 3)));
+        const int after2 = upper->y() - lower->y();
+        const bool stays = window.dockWidgetArea(upper) == Qt::LeftDockWidgetArea;
+        mouse(QEvent::MouseMove, window.mapToGlobal(QPoint(window.width() - 10, window.height() / 2)));
+        const bool right = window.dockWidgetArea(upper) == Qt::RightDockWidgetArea && window.dockWidgetArea(lower) == Qt::LeftDockWidgetArea;
+        mouse(QEvent::MouseMove, window.mapToGlobal(QPoint(window.width() + 300, window.height() / 2)));
+        const bool attached = !upper->isFloating() && window.dockWidgetArea(upper) == Qt::RightDockWidgetArea;
+        mouse(QEvent::MouseButtonRelease, window.mapToGlobal(QPoint(window.width() + 300, window.height() / 2)));
+        if (before2 >= 0 || after2 <= 0 || !stays || !right || !attached) std::printf("  sidebars: %d, %d, %d, %d, %d\n", before2, after2, stays, right, attached);
+        ctx.check(before2 < 0 && after2 > 0 && stays && right && attached, "a sidebar dragged by its title changes places with another, goes to the other side and stays in the window");
+        window.restoreState(layout);
+        upper->hide();
+        lower->hide();
     }
     // The split view.
     {

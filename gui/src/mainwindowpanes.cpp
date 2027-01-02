@@ -68,6 +68,7 @@ void MainWindow::restorePaneView(QTableView *view, ResultModel *model, const Tab
 
 QString MainWindow::tabTitleFor(const TabState &t) const {
     QString text = t.query.trimmed();
+    if (const QString folders = foldersTitle(t.folders); !folders.isEmpty()) text += (text.isEmpty() ? QString() : QStringLiteral(" - ")) + folders;
     if (text.isEmpty()) text = I18n::text("New Tab");
     if (text.size() > 24) text = text.left(23) + QChar(0x2026);
     return text;
@@ -259,7 +260,7 @@ void MainWindow::refreshMirror(PaneInfo *p, bool force, bool restoreView) {
     const bool typing = m_debounce.isActive(), typed = m_typed;
     applyTabState(state);
     const QString key = viewKey();
-    const bool empty = m_options.hideResultsWhenEmpty && fullQuery().trimmed().isEmpty();
+    const bool empty = m_options.hideResultsWhenEmpty && fullQuery().trimmed().isEmpty() && foldersTerm().isEmpty();
     const QString query = empty ? QStringLiteral("size:<0") : searchQuery();
     const quint8 flags = requestFlags() & ~ev::KeepSelection;
     const quint8 sort = sortKey();

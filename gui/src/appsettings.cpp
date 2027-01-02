@@ -447,6 +447,8 @@ Options Options::loadFrom(QSettings &s) {
     o.hotkeyNewWindow = s.value(QStringLiteral("hotkeyNewWindow")).toString().left(64);
     o.hotkeyToggle = s.value(QStringLiteral("hotkeyToggle")).toString().left(64);
     for (const BoolOption &b : boolOptions()) o.*(b.member) = s.value(QString::fromLatin1(b.key), d.*(b.member)).toBool();
+    // Up to 1.0.1 the extension was selected unless told otherwise.
+    if (!s.contains(QStringLiteral("renameDefaults"))) o.selectExtensionWhenRenaming = d.selectExtensionWhenRenaming;
     o.homeSearch = s.value(QStringLiteral("homeSearch")).toString();
     s.beginGroup(QStringLiteral("contextShow"));
     for (const QString &key : s.childKeys()) {
@@ -791,6 +793,7 @@ void Options::saveTo(QSettings &s) const {
     s.setValue(QStringLiteral("sizeFormat"), sizeFormat);
     s.setValue(QStringLiteral("dateFormat"), dateFormat);
     s.setValue(QStringLiteral("systemDefaults"), true);  // see loadFrom
+    s.setValue(QStringLiteral("renameDefaults"), true);
     s.setValue(QStringLiteral("thousands"), thousands);
     s.setValue(QStringLiteral("showPreview"), showPreview);
     s.setValue(QStringLiteral("thumbnailSize"), thumbnailSize);

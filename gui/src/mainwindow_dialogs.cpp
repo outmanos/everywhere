@@ -252,6 +252,7 @@ void MainWindow::resetForClose() {
     TabState t = m_states[0];
     t.query = m_options.homeSearch;
     t.findDuplicates.clear();
+    t.folders.clear();
     t.sortColumn = m_options.sortColumn;
     t.sortOrder = m_options.sortOrder;
     t.resultsKey.clear();
@@ -943,7 +944,13 @@ void MainWindow::copyPathsToClipboard(const QStringList &paths) {
 
 bool MainWindow::renameFile(const QString &path, const QString &newName, QString *error) {
     const QString name = newName.trimmed();
-    if (name.isEmpty() || name.contains(QLatin1Char('/')) || name == QLatin1String(".") || name == QLatin1String("..")) {
+#ifdef Q_OS_WIN
+    // (A name with a colon would be a stream of another file, one with a backslash in another folder.)
+    const bool odd = std::any_of(name.begin(), name.end(), [](QChar c) { return c < QChar(u' ') || QStringView(u"\\/:*?\"<>|").contains(c); });
+#else
+    const bool odd = name.contains(QLatin1Char('/'));
+#endif
+    if (name.isEmpty() || odd || name == QLatin1String(".") || name == QLatin1String("..")) {
         *error = QStringLiteral("That is not a file name.");
         return false;
     }
@@ -953,7 +960,12 @@ bool MainWindow::renameFile(const QString &path, const QString &newName, QString
     }
     const QFileInfo info(path);
     const QString target = info.absolutePath() + QLatin1Char('/') + name;
-    if (Files::exists(target)) {
+#ifdef Q_OS_WIN
+    const bool sameFile = target.compare(path, Qt::CaseInsensitive) == 0;  // only large and small letters change
+#else
+    const bool sameFile = false;
+#endif
+    if (!sameFile && Files::exists(target)) {
         *error = QStringLiteral("%1 already exists.").arg(name);
         return false;
     }
@@ -1152,6 +1164,7 @@ void MainWindow::renameSelected() {
         if (!current) return;
         row = *current;
     }
+    if (!m_targetActive && renameInPlace(row)) return;
     const QString path = ev::decodePath(row.path);
     const QString old = ev::decodePath(row.name());
     QInputDialog dialog(this);
@@ -1834,6 +1847,7 @@ QString MainWindow::searchQuery() const {
     QString omissions;
     if (omit) omissions += omissionTerms(loadOmissions());
     if (temp) omissions += omissionTerms(m_tempOmissions);
+    if (const QString folders = foldersTerm(); !folders.isEmpty()) omissions += QLatin1Char(' ') + folders;
     // A search that is half-typed (`notes |`, `<notes`, `"notes`) would take the omissions in: they go first, and it is a group.
     if (!omissions.isEmpty() && (text.endsWith(QLatin1Char('|')) || text.endsWith(QLatin1String(" OR")) || !Omission::filterUsable(text)) && !text.isEmpty())
         text = omissions.trimmed() + QStringLiteral(" <") + text + (text.count(QLatin1Char('"')) % 2 ? QStringLiteral("\">") : QStringLiteral(">"));

@@ -453,7 +453,7 @@ void MainWindow::runSearch(bool keep) {
     if (!refresh) m_hint.clear();
     m_runningPlainKey = plainKey;
     m_model->setSortProperty(sortProperties());
-    m_model->search(m_options.hideResultsWhenEmpty && query.trimmed().isEmpty() ? QStringLiteral("size:<0") : searchQuery(), requestFlags(),
+    m_model->search(m_options.hideResultsWhenEmpty && query.trimmed().isEmpty() && foldersTerm().isEmpty() ? QStringLiteral("size:<0") : searchQuery(), requestFlags(),
                     sortKey(), refresh);
     // A window with no list yet (just opened, the service still loading its index) says it is searching at once, not
     // after the moment a quick search would take: an empty table and a blank status bar look like nothing is there.
@@ -701,6 +701,8 @@ void MainWindow::updateWindowTitle() {
     if (!m_search || !m_model) return;
     QMap<QChar, QString> values = statusValues(-1, m_options.titleFormat);
     values[QLatin1Char('s')] = m_search->text();
+    if (const QString folders = foldersTitle(m_folders); !folders.isEmpty())
+        values[QLatin1Char('s')] += (m_search->text().isEmpty() ? QString() : QStringLiteral(" - ")) + folders;
     values[QLatin1Char('t')] = QStringLiteral("Everywhere");
     values[QLatin1Char('v')] = QCoreApplication::applicationVersion().isEmpty() ? QStringLiteral("0.0.0") : QCoreApplication::applicationVersion();
     values[QLatin1Char('i')] = qApp->property("everywhereInstance").toString();  // -instance's name; empty for the default one
@@ -1826,6 +1828,10 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
     const bool inList = watched == m_view || (m_grid && watched == m_grid);
     const bool inListViewport = watched == m_view->viewport() || (m_grid && watched == m_grid->viewport());
     if ((inList || inListViewport) && event->type() == QEvent::ContextMenu) m_menuByKey = static_cast<QContextMenuEvent *>(event)->reason() == QContextMenuEvent::Keyboard;
+    if (inList && event->type() == QEvent::FocusIn) m_listFocused.start();
+    if ((inListViewport && (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseMove || event->type() == QEvent::MouseButtonRelease || event->type() == QEvent::MouseButtonDblClick)) ||
+        (inList && event->type() == QEvent::KeyPress))
+        renameByClick(event, activeView()->viewport());
     if (inListViewport && event->type() == QEvent::MouseButtonPress) {
         const auto *mouse = static_cast<QMouseEvent *>(event);
         if (mouse->button() == Qt::LeftButton)

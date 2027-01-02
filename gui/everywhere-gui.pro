@@ -52,9 +52,9 @@ SOURCES += src/protocol.cpp src/serviceworker.cpp src/resultmodel.cpp src/mainwi
 HEADERS += src/resultsexport.h src/files.h src/longaction.h src/sessionend.h src/slowreads.h
 SOURCES += src/resultsexport.cpp src/files.cpp src/filecopy.cpp src/sessionend.cpp src/slowreads.cpp
 
-SOURCES += src/filelisteditor.cpp
+SOURCES += src/filelisteditor.cpp src/inlinerename.cpp src/sidebar.cpp
 
-HEADERS += src/menuhints.h src/mainwindow_p.h
+HEADERS += src/menuhints.h src/mainwindow_p.h src/renamefield.h src/sidebar.h
 SOURCES += src/menuhints.cpp
 
 DISTFILES += src/propertyfacts.inc src/propertycatalog.inc src/everything3props.inc

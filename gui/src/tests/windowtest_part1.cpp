@@ -242,6 +242,21 @@ void section01(WindowTestContext &ctx) {
             check(keys.value(QStringLiteral("Split View/Split Right")) == QStringList{QStringLiteral("Ctrl+\\")} && keys.value(QStringLiteral("Split View/Next Pane")).size() == 1 &&
                       keys.contains(QStringLiteral("Split View/Close Pane")) && keys.contains(QStringLiteral("Split View/Move Tab to Next Pane")),
                   "the split view's commands are in the keyboard list with keys");
+            QMenu *menu = nullptr;
+            for (QAction *top : window.menuBar()->actions())
+                if (top->menu()) for (QAction *a : top->menu()->actions()) if (a->menu() && a->text() == QLatin1String("Split View")) menu = a->menu();
+            QAction *right = menu && !menu->actions().isEmpty() ? menu->actions().first() : nullptr, *merge = right ? menu->actions().last() : nullptr;
+            bool offered = false, both = false;
+            if (right) {
+                emit menu->aboutToShow();
+                offered = right->isEnabled() && !merge->isEnabled();
+                emit menu->aboutToHide();
+                right->trigger();
+                both = window.paneCount() == 2 && merge->isEnabled();
+                merge->trigger();
+                while (window.tabCount() > 1) window.closeTab(window.tabCount() - 1);
+            }
+            check(offered && both && window.paneCount() == 1, "View > Split View splits the window and merges it again");
         }
         window.splitView(Qt::Horizontal);
         window.focusPane(1);

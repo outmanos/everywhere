@@ -22,6 +22,9 @@ struct FileAt {
 struct TabState {
     QString query;
     QString findDuplicates;
+    // The folders chosen in the Folders sidebar, and whether with what is in the folders under them.
+    QStringList folders;
+    bool foldersSubfolders = true;
     int filter = 0;
     bool matchCase = false, wholeWord = false, matchPath = false, regex = false;
     // Matching rules beyond those: diacritics 1, prefix 2, suffix 4, ignore punctuation 8, ignore white-space 16.
@@ -276,7 +279,7 @@ struct Options {
     bool clearSelectionOnSearch = true;
     bool closeWindowOnOpen = false;
     bool quoteCopiedPaths = false;
-    bool selectExtensionWhenRenaming = true;
+    bool selectExtensionWhenRenaming = false;
     bool dateNewestFirst = true;
     bool sizeLargestFirst = true;
     bool fullRowSelect = true;

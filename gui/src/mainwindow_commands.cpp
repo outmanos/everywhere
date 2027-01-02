@@ -33,6 +33,7 @@
 #include <QStyleOptionComboBox>
 #include <QCloseEvent>
 #include <QDesktopServices>
+#include <QCheckBox>
 #include <QDockWidget>
 #include <QFileSystemModel>
 #include <QInputDialog>
@@ -119,6 +120,7 @@
 #endif
 
 #include "mainwindow_p.h"
+#include "sidebar.h"
 #include "spoken.h"
 
 // The properties an Advanced Sort can use: the ones the service can order by with more than one key.
@@ -235,9 +237,9 @@ void MainWindow::updateTitleBar() {
 }
 
 void MainWindow::retranslate() {
-    m_foldersDock->setWindowTitle(I18n::text("Folders"));
-    m_bookmarksDock->setWindowTitle(I18n::text("Bookmarks"));
-    m_filtersDock->setWindowTitle(I18n::text("Filters"));
+    static_cast<Sidebar *>(m_foldersDock)->setTitle(I18n::text("Folders"), I18n::text("Close"));
+    static_cast<Sidebar *>(m_bookmarksDock)->setTitle(I18n::text("Bookmarks"), I18n::text("Close"));
+    static_cast<Sidebar *>(m_filtersDock)->setTitle(I18n::text("Filters"), I18n::text("Close"));
     for (const auto &action : std::as_const(m_translatedActions)) {
         if (!action) continue;
         action->setText(I18n::text(action->property("everywhereSourceText").toString()));
@@ -246,6 +248,7 @@ void MainWindow::retranslate() {
     freeMenuLetters();
     if (m_trayMenu && m_trayMenu->defaultAction())
         m_trayMenu->defaultAction()->setText(I18n::text("&Show Window"));
+    m_subfoldersBox->setText(I18n::text("Include subfolders"));
     m_search->setPlaceholderText(I18n::text("Search"));
     m_searchHistoryArrow->setToolTip(I18n::text("Search history"));
     updateSearchIcon();
@@ -858,7 +861,7 @@ void MainWindow::makeWindowCommands() {
     QAction *upOneDir = addCommand(QStringLiteral("Folders"), QStringLiteral("Up One Dir"), [this] {
         const QModelIndex now = m_folderTree->currentIndex();
         if (!now.isValid() || !now.parent().isValid()) return;
-        m_folderTree->setCurrentIndex(now.parent());
+        if (!m_foldersDock->isHidden()) return m_folderTree->setCurrentIndex(now.parent());
         showFolderContents(static_cast<QFileSystemModel *>(m_folderTree->model())->filePath(now.parent()));
     });
     upOneDir->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Up));
@@ -867,8 +870,7 @@ void MainWindow::makeWindowCommands() {
         m_folderTree->setCurrentIndex(QModelIndex());
     });
     addCommand(QStringLiteral("Folders"), QStringLiteral("Toggle Subfolders"), [this] {
-        m_foldersSubfolders = !m_foldersSubfolders;
-        if (!m_folderPath.isEmpty()) showFolderContents(m_folderPath);
+        setFoldersSubfolders(!m_foldersSubfolders);
     });
     addCommand(QStringLiteral("Folders"), QStringLiteral("New Folder"), [this] {
         const QModelIndex now = m_folderTree->currentIndex();
@@ -1850,6 +1852,7 @@ void MainWindow::newTab() {
     // A new tab starts with the options and order of the one it was made from, and nothing to search for.
     TabState t = m_states[m_currentTab];
     t.findDuplicates.clear();
+    t.folders.clear();
     if (!m_options.homeSearchLast) t.query = m_options.homeSearch;
     applyHome(t);
     m_switching = true;

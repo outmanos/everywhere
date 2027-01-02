@@ -946,13 +946,15 @@ void section78(WindowTestContext &ctx) {
                 check(file.open(QIODevice::WriteOnly) && file.setFileTime(QDateTime::currentDateTime().addDays(i - 9), QFileDevice::FileModificationTime), "a file for the launcher to find");
             }
             QStringList order;
-            for (int i = 0; i < 200 && order.size() < files.size(); ++i) {
+            // (The index can get the files between the searches one answer is made of: the order counts once it has them all.)
+            for (int i = 0; i < 100 && order != files; ++i) {
                 QThread::msleep(50);
                 order.clear();
                 for (const QString &found : gnome("GetInitialResultSet", {QStringList{QStringLiteral("evqmove"), QStringLiteral("evqsteam")}}).arguments().value(0).toStringList())
                     for (const QString &file : files)
                         if (QByteArray::fromPercentEncoding(found.mid(1).toLatin1()) == place.filePath(file).toUtf8()) order << file;
             }
+            if (order != files) std::printf("  the launcher's order: %s\n", qPrintable(order.join(QStringLiteral(" | "))));
             check(order == files, "files whose words start as typed come first, and what is in the trash last");
         }
         kde("SetActivationToken", {QStringLiteral("token-1")});

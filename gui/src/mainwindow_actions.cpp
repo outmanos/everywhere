@@ -34,6 +34,7 @@
 #include <QStyleOptionComboBox>
 #include <QCloseEvent>
 #include <QDesktopServices>
+#include <QCheckBox>
 #include <QDockWidget>
 #include <QFileSystemModel>
 #include <QInputDialog>
@@ -120,6 +121,7 @@
 #endif
 
 #include "mainwindow_p.h"
+#include "sidebar.h"
 #include "spoken.h"
 
 void MainWindow::setViewMode(int mode) { setThumbnailSize(Options::ThumbnailPresets[qBound(0, mode, 3)]); }
@@ -276,11 +278,13 @@ void MainWindow::applyActions(const QStringList &actions) {
         } else if (name == QLatin1String("explore") || name == QLatin1String("explore-parent")) {
             // The folder (or the one the path is in) becomes the sidebar's selection, and what is in it the results.
             const QString folder = name == QLatin1String("explore") ? value : QFileInfo(value).absolutePath();
+            if (!std::exchange(m_subfoldersAsked, false)) setFoldersSubfolders(false);
             if (auto *folders = qobject_cast<QFileSystemModel *>(m_folderTree->model())) {
                 const QModelIndex at = folders->index(folder);
                 if (at.isValid()) {
                     m_folderTree->setCurrentIndex(at);
                     m_folderTree->scrollTo(at);
+                    m_folderSought = folders->filePath(at);
                 }
             }
             showFolderContents(folder);
@@ -350,8 +354,9 @@ void MainWindow::applyActions(const QStringList &actions) {
         } else if (name == QLatin1String("explore-sub-folders") || name == QLatin1String("folders-sidebar-subfolders") || name == QLatin1String("no-explore-sub-folders") ||
                    name == QLatin1String("no-folders-sidebar-subfolders")) {
             // The folders sidebar searches the selected folder with or without what is in its subfolders.
-            m_foldersSubfolders = !name.startsWith(QLatin1String("no-"));
-            if (!m_folderPath.isEmpty()) showFolderContents(m_folderPath);
+            m_subfoldersAsked = true;
+            setFoldersSubfolders(!name.startsWith(QLatin1String("no-")));
+            if (!m_folderPath.isEmpty() && m_foldersDock->isHidden()) showFolderContents(m_folderPath);
         } else if (name == QLatin1String("filters-sidebar") || name == QLatin1String("no-filters-sidebar")) {
             m_filtersDock->setVisible(name == QLatin1String("filters-sidebar"));
         } else if (name == QLatin1String("bookmarks-sidebar") || name == QLatin1String("no-bookmarks-sidebar")) {
@@ -668,22 +673,10 @@ void MainWindow::runHistoryDialog(bool organize) {
 // Whether the icon or the text of a cell is there, or a few pixels beside it.
 bool MainWindow::onContents(const QPoint &at) const {
     const QModelIndex index = m_view->indexAt(at);
-    const auto *delegate = qobject_cast<const QStyledItemDelegate *>(m_view->itemDelegateForIndex(index));
-    const auto *results = dynamic_cast<const Behavior::ResultDelegate *>(delegate);
-    if (!index.isValid() || !results) return false;
-    QStyleOptionViewItem option;
-    option.initFrom(m_view->viewport());
-    option.widget = m_view;
-    option.rect = m_view->visualRect(index);
-    option.decorationSize = m_view->iconSize();
-    if (!option.decorationSize.isValid()) {
-        const int extent = m_view->style()->pixelMetric(QStyle::PM_SmallIconSize, nullptr, m_view);
-        option.decorationSize = QSize(extent, extent);
-    }
-    option.displayAlignment = Qt::AlignLeft | Qt::AlignVCenter;
+    if (!index.isValid()) return false;
     const auto near = [&](bool icon) {
-        const QRect rect = results->contentRect(option, index, icon);
-        return at.x() >= rect.left() - 4 && at.x() <= rect.right() + 4;
+        const QRect rect = contentsOf(m_view, index, icon);
+        return rect.isValid() && at.x() >= rect.left() - 4 && at.x() <= rect.right() + 4;
     };
     return (index.column() == ResultModel::Name && near(true)) || (!index.data(Qt::DisplayRole).toString().isEmpty() && near(false));
 }
@@ -1978,9 +1971,7 @@ void MainWindow::syncFilterViews() {
 }
 
 void MainWindow::makeSidebars(QMenu *viewMenu) {
-    m_filtersDock = new QDockWidget(QStringLiteral("Filters"), this);
-    m_filtersDock->setObjectName(QStringLiteral("filtersDock"));
-    m_filtersDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+    m_filtersDock = new Sidebar(QStringLiteral("filtersDock"), this);
     m_filterList = new QListWidget;
     m_filterList->setFrameShape(QFrame::NoFrame);
     m_filterList->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -2008,9 +1999,7 @@ void MainWindow::makeSidebars(QMenu *viewMenu) {
     connect(m_filterList, &QListWidget::itemClicked, this, [this, activate] { activate(m_filterList->currentRow()); });
     connect(m_filterList, &QListWidget::itemActivated, this, [this, activate] { activate(m_filterList->currentRow()); });
 
-    m_bookmarksDock = new QDockWidget(QStringLiteral("Bookmarks"), this);
-    m_bookmarksDock->setObjectName(QStringLiteral("bookmarksDock"));
-    m_bookmarksDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+    m_bookmarksDock = new Sidebar(QStringLiteral("bookmarksDock"), this);
     m_bookmarkTree = new QTreeWidget;
     m_bookmarkTree->setHeaderHidden(true);
     m_bookmarkTree->setFrameShape(QFrame::NoFrame);
@@ -2037,31 +2026,65 @@ void MainWindow::makeSidebars(QMenu *viewMenu) {
         const QList<Bookmark> all = loadBookmarks();
         if (at.toInt() >= 0 && at.toInt() < all.size()) openBookmark(all[at.toInt()]);
     });
-    // The Folders sidebar: the folders of the machine as a tree; one clicked shows what is directly in it.
-    m_foldersDock = new QDockWidget(QStringLiteral("Folders"), this);
-    m_foldersDock->setObjectName(QStringLiteral("foldersDock"));
-    m_foldersDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+    // The Folders sidebar: the folders of the machine as a tree; the search is for what is in the ones chosen.
+    m_foldersDock = new Sidebar(QStringLiteral("foldersDock"), this);
     auto *folderModel = new FolderTreeModel(m_foldersDock);
     folderModel->setFilter(QDir::AllDirs | QDir::NoDotAndDotDot);
-    folderModel->setRootPath(QStringLiteral("/"));
+#ifdef Q_OS_WIN
+    const QString top;  // the drives ("/" is the drive the program runs from)
+#else
+    const QString top = QStringLiteral("/");
+#endif
+    folderModel->setRootPath(top);
     m_folderTree = new QTreeView;
     m_folderTree->setModel(folderModel);
-    m_folderTree->setRootIndex(folderModel->index(QStringLiteral("/")));
+    m_folderTree->setRootIndex(folderModel->index(top));
+    m_folderTree->setSelectionMode(QAbstractItemView::ExtendedSelection);
     for (int c = 1; c < folderModel->columnCount(); ++c) m_folderTree->setColumnHidden(c, true);
     m_folderTree->setHeaderHidden(true);
     m_folderTree->setFrameShape(QFrame::NoFrame);
-    m_foldersDock->setWidget(m_folderTree);
+    auto *folderPane = new QWidget;
+    auto *folderColumn = new QVBoxLayout(folderPane);
+    folderColumn->setContentsMargins(0, 0, 0, 0);
+    folderColumn->setSpacing(0);
+    folderColumn->addWidget(m_folderTree, 1);
+    m_subfoldersBox = new QCheckBox(I18n::text("Include subfolders"));
+    m_subfoldersBox->setObjectName(QStringLiteral("includeSubfolders"));
+    m_subfoldersBox->setChecked(m_foldersSubfolders);
+    auto *boxRow = new QHBoxLayout;
+    boxRow->setContentsMargins(8, 4, 8, 4);
+    boxRow->addWidget(m_subfoldersBox);
+    folderColumn->addLayout(boxRow);
+    m_foldersDock->setWidget(folderPane);
+    connect(m_subfoldersBox, &QCheckBox::toggled, this, &MainWindow::setFoldersSubfolders);
     m_folderTree->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(m_folderTree, &QWidget::customContextMenuRequested, this,
             [this](const QPoint &at) { showFolderSidebarMenu(m_folderTree->indexAt(at), m_folderTree->viewport()->mapToGlobal(at)); });
     addDockWidget(Qt::LeftDockWidgetArea, m_foldersDock);
     m_foldersDock->hide();
-    connect(m_folderTree, &QTreeView::clicked, this, [this, folderModel](const QModelIndex &at) { showFolderContents(folderModel->filePath(at)); });
-    // Enter does what a click does.
-    auto *open = new QShortcut(QKeySequence(Qt::Key_Return), m_folderTree, nullptr, nullptr, Qt::WidgetShortcut);
-    connect(open, &QShortcut::activated, this, [this, folderModel] {
-        if (m_folderTree->currentIndex().isValid()) showFolderContents(folderModel->filePath(m_folderTree->currentIndex()));
+    connect(m_folderTree->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this, folderModel] {
+        if (m_choosingFolders) return;
+        m_folders.clear();
+        for (const QModelIndex &at : m_folderTree->selectionModel()->selectedRows()) m_folders << folderModel->filePath(at);
+        if (!m_foldersDock->isHidden()) m_debounce.start();
     });
+    connect(folderModel, &QFileSystemModel::directoryLoaded, this, [this, folderModel](const QString &read) {
+        if (m_folderSought.isEmpty()) return;
+        const QModelIndex at = folderModel->index(m_folderSought);
+        if (at.isValid()) m_folderTree->scrollTo(at);
+        if (!at.isValid() || QFileInfo(m_folderSought).path() == read) m_folderSought.clear();
+    });
+    connect(m_folderTree, &QTreeView::pressed, this, [this] { m_folderSought.clear(); });
+    // Folders chosen in a sidebar that does not show narrow nothing. (Not when the whole window goes to the tray.)
+    connect(m_foldersDock, &QDockWidget::visibilityChanged, this, [this] {
+        if (m_foldersShown == !m_foldersDock->isHidden()) return;
+        m_foldersShown = !m_foldersShown;
+        if (m_foldersShown) showChosenFolders();
+        if (!m_folders.isEmpty()) m_debounce.start();
+    });
+    for (QAbstractItemView *list : {static_cast<QAbstractItemView *>(m_folderTree), static_cast<QAbstractItemView *>(m_filterList), static_cast<QAbstractItemView *>(m_bookmarkTree)}) Sidebar::spaceRows(list);
+    // From the top: Folders, Filters, Bookmarks, as in Everything.
+    for (QDockWidget *dock : {m_foldersDock, m_filtersDock, m_bookmarksDock}) addDockWidget(Qt::LeftDockWidgetArea, dock);
     QAction *folders = m_foldersDock->toggleViewAction();
     folders->setText(QStringLiteral("&Folders"));
     viewMenu->addAction(folders);
@@ -2101,9 +2124,8 @@ void MainWindow::showFolderSidebarMenu(const QModelIndex &at, const QPoint &glob
     menu.addSeparator();
     // Search has everything below the folder, Explore what is directly in it.
     const auto show = [this, path](bool below) {
-        const bool was = std::exchange(m_foldersSubfolders, below);
+        setFoldersSubfolders(below);
         showFolderContents(path);
-        m_foldersSubfolders = was;
     };
     menu.addAction(I18n::text("Search in Everywhere"), this, [show] { show(true); });
     menu.addAction(I18n::text("Explore in Everywhere"), this, [show] { show(false); });
@@ -2126,11 +2148,68 @@ void MainWindow::showFolderSidebarMenu(const QModelIndex &at, const QPoint &glob
 
 void MainWindow::showFolderContents(const QString &path) {
     if (path.isEmpty()) return;
+    if (!m_foldersDock->isHidden()) {
+        m_folders = {path};
+        showChosenFolders();
+        runSearch();
+        return;
+    }
     m_folderPath = path;
     noteSearch();
     setQuery(QStringLiteral("%1:\"%2\"").arg(m_foldersSubfolders ? QStringLiteral("infolder") : QStringLiteral("parent"), ResultModel::displayPath(path)));
     runSearch();
     rememberSearch();
+}
+
+void MainWindow::setFoldersSubfolders(bool on) {
+    if (m_foldersSubfolders == on) return;
+    m_foldersSubfolders = on;
+    const QSignalBlocker blocker(m_subfoldersBox);
+    m_subfoldersBox->setChecked(on);
+    if (!m_folders.isEmpty() && !m_foldersDock->isHidden()) m_debounce.start();
+}
+
+// The folders of the tab are chosen in the sidebar's tree, if it shows.
+void MainWindow::showChosenFolders() {
+    {
+        const QSignalBlocker blocker(m_subfoldersBox);
+        m_subfoldersBox->setChecked(m_foldersSubfolders);
+    }
+    if (m_foldersDock->isHidden() || !reachable(m_folders)) return;
+    m_choosingFolders = true;
+    const auto *folders = static_cast<QFileSystemModel *>(m_folderTree->model());
+    QItemSelection chosen;
+    QModelIndex first;
+    for (const QString &path : std::as_const(m_folders))
+        if (const QModelIndex at = folders->index(path); at.isValid()) {
+            chosen.select(at, at);
+            if (!first.isValid()) first = at;
+        }
+    m_folderTree->selectionModel()->setCurrentIndex(first, QItemSelectionModel::NoUpdate);
+    m_folderTree->selectionModel()->select(chosen, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    if (first.isValid()) m_folderTree->scrollTo(first);
+    m_folderSought = first.isValid() ? folders->filePath(first) : QString();
+    m_choosingFolders = false;
+}
+
+// The names of the folders that narrow the search, for the title and the tab: "one|two".
+QString MainWindow::foldersTitle(const QStringList &folders) const {
+    if (m_foldersDock->isHidden()) return {};
+    QStringList names;
+    for (const QString &path : folders.mid(0, 10)) {
+        const QString name = QFileInfo(QDir::cleanPath(path)).fileName();
+        names << (name.isEmpty() ? ResultModel::displayPath(path) : name);
+    }
+    return names.join(QLatin1Char('|'));
+}
+
+// What the folders chosen in the sidebar add to the search.
+QString MainWindow::foldersTerm() const {
+    if (m_folders.isEmpty() || m_foldersDock->isHidden()) return {};
+    QStringList terms;
+    for (const QString &path : m_folders)
+        terms << QStringLiteral("%1:\"%2\"").arg(m_foldersSubfolders ? QStringLiteral("infolder") : QStringLiteral("parent"), ResultModel::displayPath(path));
+    return terms.size() == 1 ? terms.first() : QStringLiteral("<%1>").arg(terms.join(QLatin1Char('|')));
 }
 
 void MainWindow::buildSortMenu(QMenu *menu) {

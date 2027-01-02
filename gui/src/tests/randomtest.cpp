@@ -18,6 +18,7 @@
 #include <QDirIterator>
 #include <QFileDialog>
 #include <QInputDialog>
+#include <QPointer>
 #include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QElapsedTimer>
@@ -831,6 +832,25 @@ private:
         answers.start(20);
         static const char *const Commands[] = {"File/Delete (Permanently)", "File/Rename", "Edit/Move to Folder...", "Edit/Copy to Folder...", "File/Delete"};
         if (!m_window.runCommand(QString::fromUtf8(Commands[what]))) fail(QStringLiteral("no command: ") + QString::fromUtf8(Commands[what]));
+        // One name is typed in the list.
+        if (QPointer<QLineEdit> field = m_window.findChild<QLineEdit *>(QStringLiteral("renameField")); what == 1 && field && !field->isReadOnly()) {
+            // The list changes meanwhile.
+            if (pick(2)) {
+                change(1 + pick(20));
+                if (pick(2)) m_window.refreshKeepingSelection();
+                wait(pick(1500));
+                before = disk();
+            }
+            if (!field || field->isReadOnly()) return fail(QStringLiteral("the name was no longer typed after the list changed"));
+            field->setText(made);
+            QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+            QCoreApplication::sendEvent(field, &enter);
+            wait(50);  // what could not be renamed is said, and the field comes back
+            if (auto *again = m_window.findChild<QLineEdit *>(QStringLiteral("renameField")); again && !again->isReadOnly()) {
+                QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+                QCoreApplication::sendEvent(again, &escape);
+            }
+        }
         answers.stop();
         const QHash<QByteArray, QString> after = disk();
         const QByteArray token = QFile::encodeName(made);
