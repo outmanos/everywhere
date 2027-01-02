@@ -5,8 +5,6 @@ status: done
 area: window
 platform: all
 opened: 2027-01-02
-unconfirmed:
-  - windows: Shift+Delete shows the question of the system
 closed: 2027-01-02
 ---
 

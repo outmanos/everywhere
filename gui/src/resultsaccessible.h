@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QPersistentModelIndex>
 #include <QPixmap>
 #include <QTableView>
 
@@ -41,6 +42,12 @@ protected:
     }
     void startDrag(Qt::DropActions actions) override;
     void dragMoveEvent(QDragMoveEvent *event) override;
+    void dragLeaveEvent(QDragLeaveEvent *event) override;
     void dropEvent(QDropEvent *event) override;
+    void paintEvent(QPaintEvent *event) override;
+
+private:
+    void dropOver(const QModelIndex &at);
+    QPersistentModelIndex m_dropAt;  // the cell that would take the files that are dragged over it
 };
 }  // namespace ResultsAccessible

@@ -145,13 +145,19 @@ public:
     QStringList mimeTypes() const override;
     QMimeData *mimeData(const QModelIndexList &indexes) const override;
     static constexpr const char *SearchParentMime = "application/x-everywhere-search-parent";
+    QString dropFolder(const QModelIndex &at) const;
     void setDragColumn(int column) { m_dragColumn = column == Path ? Path : Name; }
     // Options > Results: a drag that starts in the Path column carries the folder paths as text instead of the files.
     static void setDragPathAsText(bool on);
     // What a drop does when no key is held: 0 moves, 1 copies, 2 moves on the same drive.
     static void setDropDefault(int action);
     // What the mouse says a drop on that row would do, as the window then does it (`MainWindow::dropMoves`).
-    void sayDropAction(QDropEvent *event, const QModelIndex &at) const;
+    void sayDropAction(QDropEvent *event, const QModelIndex &at, const QWidget *view) const;
+    // In the list only the Path cell takes files, for the folder it names; among the thumbnails each folder does.
+    void dropInList(bool list) { m_dropInList = list; }
+    // Windows' own folder takes them, as in Explorer. False when it has to be done here.
+    bool dropNatively(QDropEvent *event, const QModelIndex &at, const QWidget *view) const;
+    static void leaveDrop();
     // After a drop: the files are moved here, so the program they came from must not remove them as if it had copied them.
     static void answerDrop(QDropEvent *event);
     // How sizes and dates are aligned: 0 with the language's direction, 1 left, 2 right, 3 against the direction.
@@ -310,6 +316,7 @@ private:
     bool m_wantProps = false;
     quint8 m_sort = 0;
     int m_dragColumn = Name;
+    bool m_dropInList = true;
     quint64 m_total = 0;
     quint64 m_version = 0;
     qint64 m_lastMs = 0;

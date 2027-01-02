@@ -1,11 +1,13 @@
 #include "i18n.h"
 #include "resultmodel.h"
+#include "windowsclipboard.h"
 #include "fileicons.h"
 #include "files.h"
 #include "slowreads.h"
 #include "windowsproperties.h"
 #include <QDropEvent>
 #include <QMimeData>
+#include <QWidget>
 #include <QUrl>
 
 #include <QApplication>
@@ -1481,21 +1483,59 @@ QMimeData *ResultModel::mimeData(const QModelIndexList &indexes) const {
 }
 
 bool ResultModel::canDropMimeData(const QMimeData *data, Qt::DropAction, int, int, const QModelIndex &parent) const {
-    if (isRemote() || !data || !data->hasUrls() || !parent.isValid()) return false;
+    if (isRemote() || !data || !data->hasUrls() || dropFolder(parent).isEmpty()) return false;
     for (const QUrl &u : data->urls())
         if (u.isLocalFile()) return true;
     return false;
 }
 
-void ResultModel::sayDropAction(QDropEvent *event, const QModelIndex &at) const {
-    if (!event->isAccepted() || !at.isValid() || event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)) return;
+QString ResultModel::dropFolder(const QModelIndex &at) const {
+    const ev::Row *target = at.isValid() && (!m_dropInList || at.column() == Path) ? row(at.row()) : nullptr;
+    if (!target) return {};
+    return m_dropInList ? ev::decodePath(target->parent()) : target->isDir() ? ev::decodePath(target->path) : QString();
+}
+
+void ResultModel::leaveDrop() {
+#ifdef Q_OS_WIN
+    WindowsClipboard::folderLeave();
+#endif
+}
+
+bool ResultModel::dropNatively(QDropEvent *event, const QModelIndex &at, const QWidget *view) const {
+#ifdef Q_OS_WIN
+    const QString folder = canDropMimeData(event->mimeData(), event->dropAction(), -1, -1, at) ? dropFolder(at) : QString();
+    if (folder.isEmpty()) return false;
+    const auto done = WindowsClipboard::folderDrop(view->window()->winId(), *event, folder, g_dropDefault);
+    if (!done) return false;
+    event->setDropAction(*done == Qt::MoveAction ? Qt::TargetMoveAction : *done);
+    event->setAccepted(*done != Qt::IgnoreAction);
+    return true;
+#else
+    Q_UNUSED(event) Q_UNUSED(at) Q_UNUSED(view)
+    return false;
+#endif
+}
+
+void ResultModel::sayDropAction(QDropEvent *event, const QModelIndex &at, [[maybe_unused]] const QWidget *view) const {
+    if (!event->isAccepted() || !at.isValid()) {
+        leaveDrop();
+        return;
+    }
+#ifdef Q_OS_WIN
+    if (const auto does = WindowsClipboard::folderOver(view->window()->winId(), *event, dropFolder(at), g_dropDefault)) {
+        if (*does == Qt::IgnoreAction) event->ignore();
+        else event->setDropAction(*does);
+        return;
+    }
+#endif
+    if (event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)) return;
     bool moves = g_dropDefault == 0;
     if (g_dropDefault == 2) {
-        const ev::Row *target = loadedRow(at.row());
-        if (!target) return;
+        const QString folder = dropFolder(at);
+        if (folder.isEmpty()) return;
         QStringList files;
         for (const QUrl &url : event->mimeData()->urls()) files << Files::fromUrl(url);
-        moves = SlowReads::sameDrive(files, ev::decodePath(target->isDir() ? target->path : target->parent()));
+        moves = SlowReads::sameDrive(files, folder);
     }
     event->setDropAction(moves ? Qt::MoveAction : Qt::CopyAction);
 }
@@ -1506,9 +1546,7 @@ void ResultModel::answerDrop(QDropEvent *event) {
 
 bool ResultModel::dropMimeData(const QMimeData *data, Qt::DropAction action, int row, int column, const QModelIndex &parent) {
     if (!canDropMimeData(data, action, row, column, parent)) return false;
-    const ev::Row *target = this->row(parent.row());
-    if (!target) return false;
-    const QString folder = ev::decodePath(target->isDir() ? target->path : target->parent());
+    const QString folder = dropFolder(parent);
     QStringList sources;
     for (const QUrl &u : data->urls())
         if (u.isLocalFile()) sources << Files::fromUrl(u);

@@ -189,12 +189,24 @@ protected:
 
     // Without what QListView does for cells that can be moved about.
     void dragMoveEvent(QDragMoveEvent *event) override {
+        auto *results = qobject_cast<ResultModel *>(model());
+        if (results) results->dropInList(false);
         QAbstractItemView::dragMoveEvent(event);
-        if (const auto *results = qobject_cast<const ResultModel *>(model())) results->sayDropAction(event, indexAt(event->position().toPoint()));
+        if (results) results->sayDropAction(event, indexAt(event->position().toPoint()), this);
         viewport()->update();
     }
-    void dragLeaveEvent(QDragLeaveEvent *event) override { QAbstractItemView::dragLeaveEvent(event); }
+    void dragLeaveEvent(QDragLeaveEvent *event) override {
+        ResultModel::leaveDrop();
+        QAbstractItemView::dragLeaveEvent(event);
+    }
     void dropEvent(QDropEvent *event) override {
+        auto *results = qobject_cast<ResultModel *>(model());
+        if (results) results->dropInList(false);
+        if (results && results->dropNatively(event, indexAt(event->position().toPoint()), this)) {
+            QDragLeaveEvent ended;
+            QAbstractItemView::dragLeaveEvent(&ended);
+            return;
+        }
         QAbstractItemView::dropEvent(event);
         ResultModel::answerDrop(event);
     }
@@ -240,7 +252,7 @@ protected:
         }
         if (showDropIndicator() && state() == DraggingState) {
             const QModelIndex over = indexAt(viewport()->mapFromGlobal(QCursor::pos()));
-            if (over.isValid() && (model()->flags(over) & Qt::ItemIsDropEnabled)) {
+            if (over.isValid() && (model()->flags(over) & Qt::ItemIsDropEnabled) && folderAt(over)) {
                 QStyleOption option;
                 option.initFrom(this);
                 option.rect = visualRect(over);
@@ -258,6 +270,10 @@ protected:
     }
 
 private:
+    bool folderAt(const QModelIndex &at) const {
+        const auto *results = qobject_cast<const ResultModel *>(model());
+        return !results || !results->dropFolder(at).isEmpty();
+    }
     struct Place { int x = 0; qint64 y = 0; };
     static constexpr qint64 Far = 1 << 30;
 

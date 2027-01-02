@@ -3,6 +3,8 @@
 #include "resultmodel.h"
 #include "windowsclipboard.h"
 
+#include <QDragLeaveEvent>
+#include <QPainter>
 #include <QAbstractItemView>
 #include <QAccessible>
 #include <QAccessibleWidget>
@@ -403,14 +405,51 @@ void Table::startDrag(Qt::DropActions actions) {
     if (!dragByPicture(this, actions)) QTableView::startDrag(actions);
 }
 
+void Table::dropOver(const QModelIndex &at) {
+    if (m_dropAt == at) return;
+    m_dropAt = at;
+    viewport()->update();
+}
+
 void Table::dragMoveEvent(QDragMoveEvent *event) {
+    auto *results = qobject_cast<ResultModel *>(model());
+    if (results) results->dropInList(true);
     QTableView::dragMoveEvent(event);
-    if (const auto *results = qobject_cast<const ResultModel *>(model())) results->sayDropAction(event, indexAt(event->position().toPoint()));
+    const QModelIndex at = indexAt(event->position().toPoint());
+    if (results) results->sayDropAction(event, at, this);
+    dropOver(event->isAccepted() ? at : QModelIndex());
+}
+
+void Table::dragLeaveEvent(QDragLeaveEvent *event) {
+    ResultModel::leaveDrop();
+    dropOver({});
+    QTableView::dragLeaveEvent(event);
 }
 
 void Table::dropEvent(QDropEvent *event) {
+    dropOver({});
+    auto *results = qobject_cast<ResultModel *>(model());
+    if (results) results->dropInList(true);
+    if (results && results->dropNatively(event, indexAt(event->position().toPoint()), this)) {
+        QDragLeaveEvent ended;
+        QTableView::dragLeaveEvent(&ended);
+        return;
+    }
     QTableView::dropEvent(event);
     ResultModel::answerDrop(event);
+}
+
+// The whole row is lightly marked as well as the cell that takes the files: the cell alone does not tell which file it is of.
+void Table::paintEvent(QPaintEvent *event) {
+    QTableView::paintEvent(event);
+    if (!m_dropAt.isValid()) return;
+    const QRect cell = visualRect(m_dropAt);
+    QColor color = palette().color(QPalette::Active, QPalette::Highlight);
+    QPainter painter(viewport());
+    color.setAlphaF(0.2f);
+    painter.fillRect(QRect(0, cell.top(), viewport()->width(), cell.height()), color);
+    color.setAlphaF(0.35f);
+    painter.fillRect(cell, color);
 }
 
 }  // namespace ResultsAccessible

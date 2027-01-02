@@ -2,10 +2,14 @@
 
 #ifdef Q_OS_WIN
 
+#include "slowreads.h"
 #include "windowsclipboard.h"
 
 #include <QDir>
+#include <QDropEvent>
 #include <QGuiApplication>
+#include <QMimeData>
+#include <QWindowsMimeConverter>
 
 #include <windows.h>
 #include <objidl.h>
@@ -14,6 +18,7 @@
 
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -320,6 +325,115 @@ bool dragFiles(quintptr window, const QStringList &paths, Qt::DropActions action
     if (items) items->Release();
     for (PIDLIST_ABSOLUTE id : ids) CoTaskMemFree(id);
     return ok;
+}
+
+// Qt gives the program behind a drag only to who reads a format of it: this one is its address.
+class DataObjectFormat final : public QWindowsMimeConverter {
+public:
+    static constexpr const char *Name = "application/x-everywhere-data-object";
+    bool canConvertFromMime(const FORMATETC &, const QMimeData *) const override { return false; }
+    bool convertFromMime(const FORMATETC &, const QMimeData *, STGMEDIUM *) const override { return false; }
+    QList<FORMATETC> formatsForMime(const QString &, const QMimeData *) const override { return {}; }
+    bool canConvertToMime(const QString &type, IDataObject *) const override { return type == QLatin1String(Name); }
+    QVariant convertToMime(const QString &type, IDataObject *data, QMetaType) const override {
+        if (type != QLatin1String(Name) || !data) return {};
+        return QByteArray(reinterpret_cast<const char *>(&data), sizeof data);
+    }
+    QString mimeForFormat(const FORMATETC &) const override { return {}; }
+};
+
+// The folder files are dragged over now.
+struct {
+    QString path;
+    IDataObject *data = nullptr;
+    IDropTarget *target = nullptr;
+} g_over;
+
+static IDropTarget *dropTargetOf(HWND window, const QString &folder) {
+    if (!SlowReads::silent({folder}).isEmpty()) return nullptr;
+    IShellItem *item = nullptr;
+    IShellFolder *shell = nullptr;
+    IDropTarget *target = nullptr;
+    if (SUCCEEDED(SHCreateItemFromParsingName(QDir::toNativeSeparators(folder).toStdWString().c_str(), nullptr, IID_PPV_ARGS(&item)))) {
+        if (SUCCEEDED(item->BindToHandler(nullptr, BHID_SFObject, IID_PPV_ARGS(&shell)))) {
+            if (FAILED(shell->CreateViewObject(window, IID_PPV_ARGS(&target)))) target = nullptr;
+            shell->Release();
+        }
+        item->Release();
+    }
+    return target;
+}
+
+static DWORD keysOf(const QDropEvent &event) {
+    DWORD keys = 0;
+    if (event.buttons() & Qt::LeftButton) keys |= MK_LBUTTON;
+    if (event.buttons() & Qt::RightButton) keys |= MK_RBUTTON;
+    if (event.modifiers() & Qt::ControlModifier) keys |= MK_CONTROL;
+    if (event.modifiers() & Qt::ShiftModifier) keys |= MK_SHIFT;
+    if (event.modifiers() & Qt::AltModifier) keys |= MK_ALT;
+    return keys;
+}
+
+static DWORD effectsOf(const QDropEvent &event, int preferred) {
+    DWORD effects = 0;
+    if (event.possibleActions() & Qt::CopyAction) effects |= DROPEFFECT_COPY;
+    if (event.possibleActions() & Qt::MoveAction) effects |= DROPEFFECT_MOVE;
+    if (event.possibleActions() & Qt::LinkAction) effects |= DROPEFFECT_LINK;
+    const DWORD one = preferred == 0 ? DROPEFFECT_MOVE : preferred == 1 ? DROPEFFECT_COPY : 0;
+    const bool chosen = event.modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier) || event.buttons() & Qt::RightButton;
+    return !chosen && effects & one ? one : effects;
+}
+
+static Qt::DropAction actionOf(DWORD effect) {
+    return effect & DROPEFFECT_MOVE ? Qt::MoveAction : effect & DROPEFFECT_COPY ? Qt::CopyAction : effect & DROPEFFECT_LINK ? Qt::LinkAction : Qt::IgnoreAction;
+}
+
+static POINTL pointer() {
+    POINT at{};
+    GetCursorPos(&at);
+    return {at.x, at.y};
+}
+
+void folderLeave() {
+    const auto over = std::exchange(g_over, {});
+    if (over.target) {
+        over.target->DragLeave();
+        over.target->Release();
+    }
+    if (over.data) over.data->Release();
+}
+
+std::optional<Qt::DropAction> folderOver(quintptr window, const QDropEvent &event, const QString &folder, int preferred) {
+    if (!onScreen()) return {};
+    [[maybe_unused]] static const auto *format = new DataObjectFormat;
+    const QByteArray address = event.mimeData()->data(QLatin1String(DataObjectFormat::Name));
+    IDataObject *data = nullptr;
+    if (address.size() != sizeof data) return {};
+    memcpy(&data, address.constData(), sizeof data);
+    DWORD effect = effectsOf(event, preferred);
+    HRESULT result = S_OK;
+    if (g_over.path != folder || g_over.data != data) {
+        folderLeave();
+        data->AddRef();
+        g_over = {folder, data, dropTargetOf(reinterpret_cast<HWND>(window), folder)};
+        if (g_over.target) result = g_over.target->DragEnter(data, keysOf(event), pointer(), &effect);
+    } else if (g_over.target) {
+        result = g_over.target->DragOver(keysOf(event), pointer(), &effect);
+    }
+    if (!g_over.target) return {};
+    return SUCCEEDED(result) ? actionOf(effect) : Qt::IgnoreAction;
+}
+
+std::optional<Qt::DropAction> folderDrop(quintptr window, const QDropEvent &event, const QString &folder, int preferred) {
+    // As the last movement left it, or the folder was not asked yet.
+    if ((!g_over.target || g_over.path != folder) && !folderOver(window, event, folder, preferred)) return {};
+    // Out of the way first: a menu or a question of the folder lets other events in.
+    const auto over = std::exchange(g_over, {});
+    DWORD effect = effectsOf(event, preferred);
+    const HRESULT result = over.target->Drop(over.data, keysOf(event) & ~DWORD(MK_LBUTTON | MK_RBUTTON), pointer(), &effect);
+    over.target->Release();
+    over.data->Release();
+    return SUCCEEDED(result) ? actionOf(effect) : Qt::IgnoreAction;
 }
 
 }  // namespace WindowsClipboard

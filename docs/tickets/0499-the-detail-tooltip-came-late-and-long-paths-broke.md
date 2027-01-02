@@ -5,8 +5,6 @@ status: done
 area: window
 platform: all
 opened: 2027-01-02
-unconfirmed:
-  - windows: the two faults of the opening animation no longer happen
 closed: 2027-01-02
 ---
 

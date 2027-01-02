@@ -1,11 +1,13 @@
 ---
 id: 480
 title: Dropping files on a row as Everything does
-status: open
+status: done
 area: window
 platform: all
 opened: 2027-01-02
-priority: high
+unconfirmed:
+  - windows: the drops on a real screen
+closed: 2027-01-02
 ---
 
 What Everything does:
@@ -17,6 +19,6 @@ What Everything does:
 
 On Windows the folder's own drop target decides, as in Explorer: the same volume moves, another copies, Ctrl and Shift say otherwise. Nothing of that is decided here. On Linux no system call answers that, so Everywhere goes by the drives the files are on.
 
-## Done when
+## Done
 
-On Windows a drop on a folder does what the same drop in Explorer does, with its text at the pointer; the list and the thumbnails take files only where Everything does.
+On Windows the folder's own drop target decides and writes the text at the pointer; Options > Results > Dragging files still says what a drop without a key does. On Linux the rule by drives stays. The Path cell, the marked row and the thumbnails are the same on both.

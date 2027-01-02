@@ -2,7 +2,7 @@
 
 Made by `tools/tickets.py index`; do not edit by hand. How tickets work: [README.md](README.md).
 
-open: 23 · continuous: 0 · blocked: 0 · parked: 0 · done: 16 · wontfix: 0
+open: 20 · continuous: 0 · blocked: 0 · parked: 0 · done: 20 · wontfix: 0
 
 ## Open
 
@@ -25,12 +25,9 @@ open: 23 · continuous: 0 · blocked: 0 · parked: 0 · done: 16 · wontfix: 0
 | 482 | [Windows: a tag rewritten with the same size and date keeps its old value](0482-windows-a-tag-rewritten-with-the-same-size-and-dat.md) | tags | windows | medium |
 | 492 | [Say what indexed tags cost in memory](0492-say-what-indexed-tags-cost-in-memory.md) | tags | all | later |
 | 495 | [Tests that fail now and then](0495-tests-that-fail-now-and-then.md) | tests | all | medium |
-| 480 | [Dropping files on a row as Everything does](0480-dropping-files-on-a-row-as-everything-does.md) | window | all | high |
-| 481 | [Windows: compare the delay of the detail tooltip with Everything](0481-windows-compare-the-delay-of-the-detail-tooltip-wi.md) | window | windows | medium |
 | 484 | [Windows: the window says "0 items" while the drives are read after a start](0484-windows-the-window-says-0-items-while-the-drives-a.md) | window | windows | medium |
 | 489 | [A second start clears the selection](0489-a-second-start-clears-the-selection.md) | window | windows | later |
 | 490 | [A text file dragged from the thumbnails shows a blank page](0490-a-text-file-dragged-from-the-thumbnails-shows-a-bl.md) | window | all | later |
-| 512 | [Windows: a new picture keeps a blank page as its icon](0512-windows-a-new-picture-keeps-a-blank-page-as-icon.md) | window | windows | medium |
 
 ## Done
 
@@ -43,6 +40,8 @@ open: 23 · continuous: 0 · blocked: 0 · parked: 0 · done: 16 · wontfix: 0
 | 469 | [Windows: the service follows no link when it looks up a changed path](0469-windows-the-service-follows-no-link-when-it-looks.md) | security | windows |  |
 | 497 | [Linux: files put on a stick after it was mounted](0497-linux-files-put-on-a-stick-after-it-was-mounted.md) | service | linux |  |
 | 507 | [Windows: tags are found in files not read yet, and follow moved folders](0507-windows-tags-are-found-in-files-not-read-yet-and-f.md) | tags | all |  |
+| 480 | [Dropping files on a row as Everything does](0480-dropping-files-on-a-row-as-everything-does.md) | window | all |  |
+| 481 | [Windows: compare the delay of the detail tooltip with Everything](0481-windows-compare-the-delay-of-the-detail-tooltip-wi.md) | window | windows |  |
 | 498 | [Dates and numbers as the system writes them](0498-dates-and-numbers-as-the-system-writes-them.md) | window | all |  |
 | 499 | [The detail tooltip came late, and long paths broke after the drive](0499-the-detail-tooltip-came-late-and-long-paths-broke.md) | window | all |  |
 | 500 | [Deleting to the trash asks nothing](0500-deleting-to-the-trash-asks-nothing.md) | window | all |  |
@@ -52,6 +51,8 @@ open: 23 · continuous: 0 · blocked: 0 · parked: 0 · done: 16 · wontfix: 0
 | 506 | [The window shows at once and says "Loading..."](0506-the-window-shows-at-once-and-says-loading.md) | window | all |  |
 | 508 | [Tabs can be dragged out into a window of their own](0508-tabs-can-be-dragged-out-into-a-window-of-their-own.md) | window | all |  |
 | 511 | [Old results stayed while a new search ran](0511-old-results-stayed-while-a-new-search-ran.md) | window | all |  |
+| 512 | [Windows: a new picture keeps a blank page as its icon](0512-windows-a-new-picture-keeps-a-blank-page-as-icon.md) | window | windows |  |
+| 513 | [A maximized window comes back maximized](0513-a-maximized-window-comes-back-maximized.md) | window | all |  |
 
 ## Checks not yet run
 
@@ -59,8 +60,8 @@ Work that is in, with checks still owed (`tickets.py list --unconfirmed`).
 
 - 469 [Windows: the service follows no link when it looks up a changed path](0469-windows-the-service-follows-no-link-when-it-looks.md) (done)
   - windows: a service started again while the window asks for changes
-- 499 [The detail tooltip came late, and long paths broke after the drive](0499-the-detail-tooltip-came-late-and-long-paths-broke.md) (done)
-  - windows: the two faults of the opening animation no longer happen
-- 500 [Deleting to the trash asks nothing](0500-deleting-to-the-trash-asks-nothing.md) (done)
-  - windows: Shift+Delete shows the question of the system
+- 480 [Dropping files on a row as Everything does](0480-dropping-files-on-a-row-as-everything-does.md) (done)
+  - windows: the drops on a real screen
+- 512 [Windows: a new picture keeps a blank page as its icon](0512-windows-a-new-picture-keeps-a-blank-page-as-icon.md) (done)
+  - windows: both kinds of files have their icon after a start
 

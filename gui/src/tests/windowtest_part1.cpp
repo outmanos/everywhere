@@ -294,23 +294,42 @@ void section01(WindowTestContext &ctx) {
             const auto c = QObject::connect(m, &ResultModel::filesDropped, m, [&](const QStringList &s, const QString &f, bool move) { droppedSources = s; droppedFolder = f; droppedMove = move; dropped = true; });
             QMimeData drop;
             drop.setUrls({QUrl::fromLocalFile(source)});
-            check(m->canDropMimeData(&drop, Qt::CopyAction, -1, -1, i0) && !m->canDropMimeData(&drop, Qt::CopyAction, -1, -1, QModelIndex()), "a drop needs a row to land on");
+            const QModelIndex pathCell = m->index(0, ResultModel::Path);
+            check(m->canDropMimeData(&drop, Qt::CopyAction, -1, -1, pathCell) && !m->canDropMimeData(&drop, Qt::CopyAction, -1, -1, i0) && !m->canDropMimeData(&drop, Qt::CopyAction, -1, -1, QModelIndex()), "in the list the Path cell takes files, and no other");
             const auto slashes = [](const QString &path) { return QDir::cleanPath(QDir::fromNativeSeparators(path)); };  // either slash on Windows
             check(window.view()->viewport()->acceptDrops() && window.grid()->viewport()->acceptDrops(), "files can be dropped on the list and on the thumbnails");
             {
                 // (Qt passes on a movement only after the files came in.)
                 const auto comesIn = [&](Qt::KeyboardModifiers keys) {
-                    QDragEnterEvent enter(window.view()->visualRect(i0).center(), Qt::CopyAction | Qt::MoveAction, &drop, Qt::LeftButton, keys);
+                    QDragEnterEvent enter(window.view()->visualRect(pathCell).center(), Qt::CopyAction | Qt::MoveAction, &drop, Qt::LeftButton, keys);
                     QApplication::sendEvent(window.view()->viewport(), &enter);
                 };
                 const auto says = [&](Qt::KeyboardModifiers keys) {
                     comesIn(keys);
-                    QDragMoveEvent move(window.view()->visualRect(i0).center(), Qt::CopyAction | Qt::MoveAction, &drop, Qt::LeftButton, keys);
+                    QDragMoveEvent move(window.view()->visualRect(pathCell).center(), Qt::CopyAction | Qt::MoveAction, &drop, Qt::LeftButton, keys);
                     move.ignore();
                     QApplication::sendEvent(window.view()->viewport(), &move);
                     return move.isAccepted() ? move.dropAction() : Qt::IgnoreAction;
                 };
                 window.view()->scrollToTop();
+                {
+                    comesIn({});
+                    const QRect name = window.view()->visualRect(i0);
+                    QDragMoveEvent over(name.center(), Qt::CopyAction | Qt::MoveAction, &drop, Qt::LeftButton, Qt::NoModifier);
+                    QApplication::sendEvent(window.view()->viewport(), &over);
+                    const auto at = [&](QPoint point) { return window.view()->viewport()->grab().toImage().pixelColor(point * window.view()->viewport()->devicePixelRatio()); };
+                    const QPoint spot(name.right() - 3, name.top() + 3);
+                    const QColor plain = at(spot);
+                    const bool refused = !over.isAccepted();
+                    check(refused && says(Qt::NoModifier) != Qt::IgnoreAction && at(spot) != plain, "over the Path cell the whole row is marked, and the Name cell takes nothing");
+                    m->dropInList(false);
+                    int folder = -1, file = -1;
+                    for (int n = 0; n < qMin(200, m->rowCount()); ++n)
+                        if (const ev::Row *r = m->waitForRow(n)) (r->isDir() ? folder : file) = n;
+                    const auto takes = [&](int n) { return n < 0 || m->canDropMimeData(&drop, Qt::CopyAction, -1, -1, m->index(n, 0)); };
+                    check((folder >= 0 || file >= 0) && takes(folder) && (file < 0 || !takes(file)), "among the thumbnails a folder takes files, and a file does not");
+                    m->dropInList(true);
+                }
                 ResultModel::setDropDefault(0);
                 const bool moves = says(Qt::NoModifier) == Qt::MoveAction && says(Qt::ControlModifier) == Qt::CopyAction;
                 ResultModel::setDropDefault(1);
@@ -330,7 +349,7 @@ void section01(WindowTestContext &ctx) {
 #endif
                 check(SlowReads::sameDrive({source}, here), "a file is on the drive of its folder");
                 ResultModel::setDropDefault(Options::load().dragAction);
-                QDropEvent let(window.view()->visualRect(i0).center(), Qt::CopyAction | Qt::MoveAction, &drop, Qt::LeftButton, Qt::ShiftModifier);
+                QDropEvent let(window.view()->visualRect(pathCell).center(), Qt::CopyAction | Qt::MoveAction, &drop, Qt::LeftButton, Qt::ShiftModifier);
                 let.ignore();
                 comesIn(Qt::ShiftModifier);
                 says(Qt::ShiftModifier);
@@ -338,15 +357,15 @@ void section01(WindowTestContext &ctx) {
                 check(let.isAccepted() && let.dropAction() == Qt::TargetMoveAction && waitFor([&] { return dropped; }, 3000), "and where the files came from is not told to remove them");
                 dropped = false;
             }
-            const bool droppedOk = m->dropMimeData(&drop, Qt::CopyAction, -1, -1, i0);
+            const bool droppedOk = m->dropMimeData(&drop, Qt::CopyAction, -1, -1, pathCell);
             // The folder the drop was made on, read before waiting: the list may refresh meanwhile and
             // put another file in row 0.
             const ev::Row *target = m->row(0);
-            const QString targetFolder = target ? slashes(QFile::decodeName(target->isDir() ? target->path : target->parent())) : QString();
+            const QString targetFolder = target ? slashes(QFile::decodeName(target->parent())) : QString();
             check(droppedOk && waitFor([&] { return dropped; }, 3000) && droppedSources.size() == 1 &&
                       slashes(droppedSources.value(0)) == slashes(source) && !droppedMove && !targetFolder.isEmpty() &&
                       slashes(droppedFolder) == targetFolder,
-                  "dropping files on a row asks for them to go to its folder (the folder a file is in)");
+                  "dropping files on a Path cell asks for them to go to the folder it names");
             QObject::disconnect(c);
             window.setFileDropsEnabled(true);
             window.dropFiles({source}, files.filePath(QStringLiteral("a")), false);
