@@ -1186,7 +1186,16 @@ void MainWindow::deleteSelected(bool permanently) {
     const QString what = paths.size() == 1 ? QFileInfo(paths[0]).fileName() : QStringLiteral("%L1 items").arg(paths.size());
     const QString question = permanently ? QStringLiteral("Delete %1 permanently? This cannot be undone.").arg(what)
                                          : QStringLiteral("Move %1 to the trash?").arg(what);
-    if (QMessageBox::question(this, QStringLiteral("Everywhere"), question, QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
+    // What goes to the trash comes back with Undo: nothing is asked, as in Everything. For good is another matter.
+    bool ask = permanently;
+#ifdef Q_OS_WIN
+    if (permanently && !Files::standIn && Files::systemDelete(paths, static_cast<quintptr>(winId()))) {
+        QTimer::singleShot(500, this, [this] { refreshKeepingSelection(); });
+        return;
+    }
+    if (!permanently) ask = !Files::standIn && Files::asksBeforeTrash();
+#endif
+    if (ask && QMessageBox::question(this, QStringLiteral("Everywhere"), question, QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) return;
     QString error;
     QList<QPair<QString, QString>> trashed;
     deleteFiles(paths, permanently, &error, &trashed, this);

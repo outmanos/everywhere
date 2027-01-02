@@ -19,6 +19,8 @@
 #ifdef Q_OS_WIN
 #include <windows.h>
 #include <shellapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
 #include <winspool.h>
 #else
 #include <fcntl.h>
@@ -79,6 +81,27 @@ Originals::~Originals() = default;
 QStringList Originals::remove(const Transfer &) { return {}; }
 bool remove(const QString &path) { return isFolder(path) ? QDir(path).removeRecursively() : QFile::remove(path); }
 bool trash(const QString &path, QString *where) { return QFile::moveToTrash(path, where); }
+bool systemDelete(const QStringList &paths, quintptr window) {
+    IFileOperation *operation = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_IFileOperation, reinterpret_cast<void **>(&operation)))) return false;
+    bool ok = SUCCEEDED(operation->SetOwnerWindow(reinterpret_cast<HWND>(window))) && SUCCEEDED(operation->SetOperationFlags(FOFX_SHOWELEVATIONPROMPT));
+    for (const QString &path : paths) {
+        if (!ok) break;
+        IShellItem *item = nullptr;
+        ok = SUCCEEDED(SHCreateItemFromParsingName(QDir::toNativeSeparators(path).toStdWString().c_str(), nullptr, IID_IShellItem, reinterpret_cast<void **>(&item)));
+        if (!ok) break;
+        ok = SUCCEEDED(operation->DeleteItem(item, nullptr));
+        item->Release();
+    }
+    if (ok) operation->PerformOperations();  // what goes wrong, or is called off, Windows says itself
+    operation->Release();
+    return ok;
+}
+bool asksBeforeTrash() {
+    SHELLSTATEW state{};
+    SHGetSetSettings(&state, SSF_NOCONFIRMRECYCLE, FALSE);
+    return !state.fNoConfirmRecycle;
+}
 bool link(const QString &target, const QString &name) { return QFile::link(target, name); }
 bool start(const QString &program, const QStringList &arguments, const QString &folder) {
     if (standIn) return standIn(QStringList{program} + arguments);

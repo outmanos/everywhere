@@ -1028,7 +1028,9 @@ void section90(WindowTestContext &ctx) {
             window.selectOnly(row);
             hover(20);
             if (!mine(id, 20)) return;
-            if (dialogOf(id, yes).isEmpty() || !until([&] { return !QFileInfo::exists(file); })) wrong << id;
+            // Only what cannot come back is asked about.
+            const bool asked = !dialogOf(id, yes).isEmpty();
+            if (asked != id.contains(QStringLiteral("Permanently")) || !until([&] { return !QFileInfo::exists(file); })) wrong << id;
         };
         fresh();
         const QString tenth = dir + QLatin1Char('/') + name(10);
@@ -1054,7 +1056,7 @@ void section90(WindowTestContext &ctx) {
             window.selectOnly(0);
             hover(0);
             if (!mine(id, 0)) continue;
-            if (dialogOf(id, yes).isEmpty() || !until([&] { return !QFileInfo::exists(victim); }) || !QFileInfo::exists(dir)) wrong << id;
+            if (!dialogOf(id, yes).isEmpty() || !until([&] { return !QFileInfo::exists(victim); }) || !QFileInfo::exists(dir)) wrong << id;
             takeBack(victim);
         }
         if (data.isEmpty()) qunsetenv("XDG_DATA_HOME");

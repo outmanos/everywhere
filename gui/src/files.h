@@ -70,6 +70,13 @@ bool copy(const QString &from, const QString &to, Transfer *how = nullptr);
 bool remove(const QString &path);
 // Moves to the trash of the desktop; `where` becomes the place in it.
 bool trash(const QString &path, QString *where);
+#ifdef Q_OS_WIN
+// Windows deletes them for good, with its own question and its own messages; false when it cannot be given one of them,
+// and then nothing was done.
+bool systemDelete(const QStringList &paths, quintptr window);
+// Whether the Recycle Bin is set to ask first.
+bool asksBeforeTrash();
+#endif
 // Takes the note about it away after what was at `where` in the trash was moved out; else the desktop goes on listing it.
 void forgetTrashed(const QString &where);
 // Moves a file or folder, also to another file system: then the original goes only when all of it was copied. Fails when
