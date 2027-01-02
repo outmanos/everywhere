@@ -142,15 +142,77 @@ impl Bounds {
     }
 }
 
+/// The entries of one folder, packed: every folder of the drive is kept until the last one is read.
 struct Batch {
     base: u32,
     parent: u32,
-    names: Vec<u8>,
-    meta: Vec<(u64, i64, u8, Perm, Stamps)>,
+    entries: Box<[u8]>,
+}
+
+/// An entry's size, date modified, flags, rights and the other dates.
+type Meta = (u64, i64, u8, Perm, Stamps);
+
+/// Adds an entry to a folder's: the name and a zero, then numbers in groups of seven bits, lowest first, the high bit saying
+/// that another group follows. Most dates are near the date modified, so they are kept as the distance from it.
+fn pack(out: &mut Vec<u8>, name: &[u8], (size, mtime, flags, perm, stamps): Meta) {
+    let mut put = |mut n: u64| {
+        while n >= 0x80 {
+            out.push(n as u8 | 0x80);
+            n >>= 7;
+        }
+        out.push(n as u8);
+    };
+    let from = |date: i64| {
+        let far = date.wrapping_sub(mtime);
+        ((far << 1) ^ (far >> 63)) as u64
+    };
+    for n in [
+        size,
+        mtime as u64,
+        u64::from(flags),
+        u64::from(perm.uid),
+        u64::from(perm.gid),
+        u64::from(perm.mode),
+        from(stamps.created),
+        from(stamps.accessed),
+        from(stamps.changed),
+        u64::from(stamps.attrs),
+    ] {
+        put(n);
+    }
+    out.extend_from_slice(name);
+    out.push(0);
+}
+
+/// The first of the entries in `rest`, which is moved past it. Only ever reads what `pack` wrote.
+fn unpack<'a>(rest: &mut &'a [u8]) -> Option<(&'a [u8], Meta)> {
+    let mut get = || {
+        let (mut n, mut shift) = (0u64, 0);
+        loop {
+            let (&byte, after) = rest.split_first()?;
+            *rest = after;
+            n |= u64::from(byte & 0x7f) << shift;
+            if byte < 0x80 {
+                return Some(n);
+            }
+            shift += 7;
+        }
+    };
+    let (size, mtime, flags) = (get()?, get()? as i64, get()? as u8);
+    let perm = Perm { uid: get()? as u32, gid: get()? as u32, mode: get()? as u16 };
+    let mut date = || get().map(|far| mtime.wrapping_add((far >> 1) as i64 ^ -((far & 1) as i64)));
+    let (created, accessed, changed) = (date()?, date()?, date()?);
+    let stamps = Stamps { created, accessed, changed, attrs: get()? as u32, recent: 0 };
+    let end = rest.iter().position(|&c| c == 0)?;
+    let name = &rest[..end];
+    *rest = &rest[end + 1..];
+    Some((name, (size, mtime, flags, perm, stamps)))
 }
 
 struct Ctx {
     next_id: AtomicU64,
+    /// What the names take together, with a byte after each.
+    name_bytes: AtomicU64,
     batches: Mutex<Vec<Batch>>,
     errors: AtomicU64,
     failures: AtomicU64,
@@ -301,8 +363,8 @@ fn visit(ctx: &Ctx, dir: PathBuf, id: u32, mut enqueue: impl FnMut(PathBuf, u32)
     };
     ctx.step();
     let away = ctx.away.names_in(dir.as_os_str().as_encoded_bytes());
-    let mut names = Vec::new();
-    let mut meta = Vec::new();
+    let mut entries = Vec::new();
+    let (mut count, mut name_bytes) = (0usize, 0u64);
     let mut subdirs: Vec<(usize, PathBuf)> = Vec::new();
     for entry in rd {
         if ctx.full.load(Ordering::Relaxed) {
@@ -331,9 +393,10 @@ fn visit(ctx: &Ctx, dir: PathBuf, id: u32, mut enqueue: impl FnMut(PathBuf, u32)
         }
         if away.contains(&name.as_encoded_bytes()) {
             // Even its details would be asked of the server.
-            names.extend_from_slice(name.as_encoded_bytes());
-            names.push(0);
-            meta.push((0, 0, FLAG_DIR, Perm { uid: 0, gid: 0, mode: 0 }, Stamps::default()));
+            let closed = Perm { uid: 0, gid: 0, mode: 0 };
+            pack(&mut entries, name.as_encoded_bytes(), (0, 0, FLAG_DIR, closed, Stamps::default()));
+            count += 1;
+            name_bytes += name.len() as u64 + 1;
             continue;
         }
         // `DirEntry::metadata` does not follow symlinks and is relative to the open directory.
@@ -389,31 +452,31 @@ fn visit(ctx: &Ctx, dir: PathBuf, id: u32, mut enqueue: impl FnMut(PathBuf, u32)
         if is_dir && !is_link && !ctx.no_subfolders && (ctx.root_dev.is_none() || dev == ctx.root_dev) {
             let found = ctx.next_id.load(Ordering::Relaxed);
             if ctx.bounds.allow(md.as_ref().ok().and_then(identity), found) {
-                subdirs.push((meta.len(), dir.join(&name)));
+                subdirs.push((count, dir.join(&name)));
             } else {
                 ctx.failed(&io::Error::other("the folder is in too many places"));
             }
         }
-        names.extend_from_slice(name.as_encoded_bytes());
-        names.push(0);
-        meta.push((
-            size,
-            mtime,
-            if is_dir { FLAG_DIR } else { 0 } | if is_link { FLAG_SYMLINK } else { 0 },
-            perm,
-            stamps,
-        ));
+        let flags = if is_dir { FLAG_DIR } else { 0 } | if is_link { FLAG_SYMLINK } else { 0 };
+        pack(&mut entries, name.as_encoded_bytes(), (size, mtime, flags, perm, stamps));
+        count += 1;
+        name_bytes += name.len() as u64 + 1;
     }
-    if meta.is_empty() {
+    if count == 0 {
         return;
     }
-    let base = ctx.next_id.fetch_add(meta.len() as u64, Ordering::Relaxed);
-    if base + meta.len() as u64 >= u64::from(u32::MAX) {
+    ctx.name_bytes.fetch_add(name_bytes, Ordering::Relaxed);
+    let base = ctx.next_id.fetch_add(count as u64, Ordering::Relaxed);
+    if base + count as u64 >= u64::from(u32::MAX) {
         ctx.full.store(true, Ordering::Relaxed);
         return;
     }
     let base = base as u32;
-    ctx.batches.lock().unwrap_or_else(|e| e.into_inner()).push(Batch { base, parent: id, names, meta });
+    ctx.batches.lock().unwrap_or_else(|e| e.into_inner()).push(Batch {
+        base,
+        parent: id,
+        entries: entries.into(),
+    });
     for (k, path) in subdirs {
         let child = base + k as u32;
         enqueue(path, child);
@@ -473,6 +536,7 @@ fn walk_with(
     }
     let ctx = Ctx {
         next_id: AtomicU64::new(1),
+        name_bytes: AtomicU64::new(0),
         batches: Mutex::new(Vec::new()),
         errors: AtomicU64::new(0),
         failures: AtomicU64::new(0),
@@ -506,7 +570,7 @@ fn walk_with(
     let mut batches = ctx.batches.into_inner().unwrap_or_else(|e| e.into_inner());
     batches.sort_unstable_by_key(|b| b.base);
     let total = ctx.next_id.load(Ordering::Relaxed) as usize;
-    let name_bytes: usize = batches.iter().map(|b| b.names.len()).sum();
+    let name_bytes = ctx.name_bytes.load(Ordering::Relaxed) as usize;
     let long_paths = ctx.long_paths.into_inner();
     let mut b =
         IndexBuilder::with_capacity(total, name_bytes + root.as_os_str().len() + 1).checked(long_paths);
@@ -520,10 +584,10 @@ fn walk_with(
     let name = normalized.as_slice();
     b.push_full(name, NO_PARENT, 0, filetime(&root_md), FLAG_DIR, perm_of(&root_md), stamps_of(&root_md))
         .map_err(push_err)?;
-    for batch in &batches {
-        let mut names = batch.names.split(|&c| c == 0);
-        for &(size, mtime, flags, perm, stamps) in &batch.meta {
-            let name = names.next().unwrap_or_default();
+    // Each folder's entries are freed once they are in the index.
+    for batch in batches {
+        let mut rest = &*batch.entries;
+        while let Some((name, (size, mtime, flags, perm, stamps))) = unpack(&mut rest) {
             b.push_full(name, batch.parent, size, mtime, flags, perm, stamps).map_err(push_err)?;
         }
     }
@@ -552,6 +616,31 @@ mod tests {
     use crate::SearchOptions;
     #[cfg(target_os = "linux")]
     use std::fs;
+
+    #[test]
+    fn packed_entries_come_out_as_they_went_in() {
+        let perm = |uid, gid, mode| Perm { uid, gid, mode };
+        let dates =
+            |created, accessed, changed, attrs| Stamps { created, accessed, changed, attrs, recent: 0 };
+        let entries: [(&[u8], Meta); 4] = [
+            (b"a file.txt", (1234, 133_000_000_000_000_000, 0, perm(1000, 1000, 0o644), dates(1, 2, 3, 32))),
+            (b"", (0, 0, FLAG_DIR, perm(0, 0, 0), Stamps::default())),
+            (
+                b"\xff\x80",
+                (u64::MAX, i64::MIN, 255, perm(u32::MAX, 7, u16::MAX), dates(i64::MAX, -1, 0, u32::MAX)),
+            ),
+            (b"last", (5, -1, FLAG_SYMLINK, perm(1, u32::MAX, 1), dates(i64::MIN, i64::MAX, 1, 0))),
+        ];
+        let mut packed = Vec::new();
+        for &(name, meta) in &entries {
+            pack(&mut packed, name, meta);
+        }
+        let mut rest = &*packed;
+        for expected in entries {
+            assert_eq!(unpack(&mut rest), Some(expected));
+        }
+        assert_eq!(unpack(&mut rest), None);
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

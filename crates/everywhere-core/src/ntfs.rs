@@ -750,6 +750,11 @@ fn read<R: ReadAt + ?Sized>(
                     out.bad += 1;
                 }
             }
+            // Lists grow by doubling: what they have to spare would be kept for every part of the table.
+            out.metas.shrink_to_fit();
+            out.sizes.shrink_to_fit();
+            out.names.shrink_to_fit();
+            out.text.shrink_to_fit();
             Ok(out)
         })
         .collect::<io::Result<_>>()?;
@@ -776,7 +781,7 @@ fn read<R: ReadAt + ?Sized>(
                 size[r] = s;
             }
         }
-        names.extend(p.names.iter().map(|&nr| (nr, c as u32)));
+        names.extend(std::mem::take(&mut p.names).into_iter().map(|nr| (nr, c as u32)));
     }
     if live {
         // What the folders of a mounted volume do not show: that a file has extended attributes, the file system's own mark

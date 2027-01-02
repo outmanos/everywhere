@@ -10,6 +10,7 @@ use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 
 use super::packed::{Packed, PackedRef};
 use super::{Props, PropsRef};
@@ -31,21 +32,75 @@ struct Record {
     id: u32,
     /// `Marks::stamp` of the tags, rating and comment the desktop gave the file when the record was made.
     marks: u32,
-    path: Box<[u8]>,
+    /// Where its path is: the number of the folder in `Folders`, and its name there.
+    folder: u32,
+    name: Box<[u8]>,
     props: Packed,
     /// Who the file belongs to, who the record is counted for.
     owner: u32,
 }
 
 impl Record {
-    fn bytes(&self) -> usize {
-        std::mem::size_of::<Record>() + 9 + self.path.len() + self.props.heap_bytes()
+    /// What it is counted for: with the path of the folder, which it may be the only one in.
+    fn bytes(&self, folders: &Folders) -> usize {
+        let path = folders.list[self.folder as usize].len() + self.name.len();
+        std::mem::size_of::<Record>() + 9 + path + self.props.heap_bytes()
+    }
+
+    fn path(&self, folders: &Folders) -> Vec<u8> {
+        [&folders.list[self.folder as usize], &*self.name].concat()
+    }
+}
+
+/// The folders the recorded files are in, each once: most of a path is its folder, which many files share.
+#[derive(Debug, Clone, Default)]
+struct Folders {
+    /// With the separator at the end.
+    list: Vec<Arc<[u8]>>,
+    numbers: HashMap<Arc<[u8]>, u32>,
+}
+
+impl Folders {
+    /// The folder and the name of `path`, for a record.
+    fn split(&mut self, path: &[u8]) -> (u32, Box<[u8]>) {
+        let (folder, name) = path.split_at(path.iter().rposition(|&b| b == b'/').map_or(0, |at| at + 1));
+        let number = self.numbers.get(folder).copied().unwrap_or_else(|| {
+            let (folder, number) = (Arc::from(folder), self.list.len() as u32);
+            self.list.push(Arc::clone(&folder));
+            self.numbers.insert(folder, number);
+            number
+        });
+        (number, name.into())
+    }
+
+    /// Lets go of the folders none of `records` is in.
+    fn tidy(&mut self, records: &mut [Record]) {
+        let old = std::mem::take(self);
+        let mut to = vec![u32::MAX; old.list.len()];
+        for record in records {
+            let number = &mut to[record.folder as usize];
+            if *number == u32::MAX {
+                *number = self.list.len() as u32;
+                self.list.push(Arc::clone(&old.list[record.folder as usize]));
+            }
+            record.folder = *number;
+        }
+        self.list.shrink_to_fit();
+        self.numbers = self.list.iter().zip(0..).map(|(folder, n)| (Arc::clone(folder), n)).collect();
+    }
+
+    fn heap_bytes(&self) -> usize {
+        // (An `Arc` keeps two counts beside what it holds.)
+        self.list.iter().map(|folder| folder.len() + 16).sum::<usize>()
+            + self.list.capacity() * std::mem::size_of::<Arc<[u8]>>()
+            + self.numbers.capacity() * (std::mem::size_of::<(Arc<[u8]>, u32)>() + 1)
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct PropStore {
     records: Vec<Record>,
+    folders: Folders,
     /// Entry number to position in `records`, for the index last attached.
     by_id: HashMap<u32, u32>,
     /// What the records of each owner's files take, those of `NO_ENTRY` included, and what these take together.
@@ -64,6 +119,7 @@ impl Default for PropStore {
     fn default() -> Self {
         PropStore {
             records: Vec::new(),
+            folders: Folders::default(),
             by_id: HashMap::new(),
             used: HashMap::new(),
             dead: 0,
@@ -94,7 +150,8 @@ impl PropStore {
     pub fn heap_bytes(&self) -> usize {
         self.records.capacity() * std::mem::size_of::<Record>()
             + self.by_id.capacity() * 9
-            + self.records.iter().map(|r| r.path.len() + r.props.heap_bytes()).sum::<usize>()
+            + self.folders.heap_bytes()
+            + self.records.iter().map(|r| r.name.len() + r.props.heap_bytes()).sum::<usize>()
     }
 
     /// Records held, those of files that changed since the last `attach` included.
@@ -105,8 +162,13 @@ impl PropStore {
     /// Matches the records to the entries of `index`. Records whose path is gone are dropped.
     /// A path recorded twice (a file made again gets a new entry, and its properties a new record) keeps the later one.
     pub fn attach(&mut self, index: &Index) {
-        let paths: Vec<&[u8]> = self.records.iter().map(|r| &*r.path).collect();
-        let mut found = index.find_paths(&paths);
+        // So many at a time: all of the paths can be more than the records.
+        const PART: usize = 1 << 16;
+        let mut found = Vec::with_capacity(self.records.len());
+        for part in self.records.chunks(PART) {
+            let paths: Vec<Vec<u8>> = part.iter().map(|r| r.path(&self.folders)).collect();
+            found.extend(index.find_paths(&paths.iter().map(Vec::as_slice).collect::<Vec<_>>()));
+        }
         let mut seen = HashSet::new();
         for slot in found.iter_mut().rev() {
             if slot.is_some_and(|id| !seen.insert(id)) {
@@ -115,6 +177,8 @@ impl PropStore {
         }
         let mut keep = found.iter();
         self.records.retain(|_| keep.next().is_some_and(Option::is_some));
+        self.records.shrink_to_fit();
+        self.folders.tidy(&mut self.records);
         self.by_id.clear();
         self.used.clear();
         self.full.clear();
@@ -122,22 +186,23 @@ impl PropStore {
         for (pos, id) in found.into_iter().flatten().enumerate() {
             let record = &mut self.records[pos];
             (record.id, record.owner) = (id, index.perm(id).uid);
-            *self.used.entry(record.owner).or_default() += record.bytes();
+            *self.used.entry(record.owner).or_default() += record.bytes(&self.folders);
             self.by_id.insert(id, pos as u32);
         }
     }
 
     /// Takes the records of no entry away, as the next `attach` would.
     fn drop_dead(&mut self) {
-        let used = &mut self.used;
+        let (used, folders) = (&mut self.used, &self.folders);
         self.records.retain(|record| {
             if record.id == NO_ENTRY
                 && let Some(used) = used.get_mut(&record.owner)
             {
-                *used = used.saturating_sub(record.bytes());
+                *used = used.saturating_sub(record.bytes(folders));
             }
             record.id != NO_ENTRY
         });
+        self.folders.tidy(&mut self.records);
         self.dead = 0;
         self.by_id = self.records.iter().enumerate().map(|(pos, record)| (record.id, pos as u32)).collect();
     }
@@ -164,13 +229,13 @@ impl PropStore {
     /// their numbers, removed ones are marked, new ones come after): the records of removed entries are let go, without
     /// looking every path up again as `attach` does. Their records stay until the next `attach`.
     pub fn follow(&mut self, index: &Index) {
-        let (records, dead) = (&mut self.records, &mut self.dead);
+        let (records, dead, folders) = (&mut self.records, &mut self.dead, &self.folders);
         self.by_id.retain(|&id, &mut pos| {
             let there = (id as usize) < index.len() && !index.is_deleted(id);
             if !there {
                 let record = &mut records[pos as usize];
                 record.id = NO_ENTRY;
-                *dead += record.bytes();
+                *dead += record.bytes(folders);
             }
             there
         });
@@ -216,7 +281,7 @@ impl PropStore {
             .par_iter()
             .enumerate()
             .filter(|(_, record)| record.id == NO_ENTRY)
-            .filter_map(|(pos, record)| Some((pos, moved(&record.path)?)))
+            .filter_map(|(pos, record)| Some((pos, moved(&record.path(&self.folders))?)))
             .collect();
         let paths: Vec<&[u8]> = gone.iter().map(|(_, path)| path.as_slice()).collect();
         let mut count = 0;
@@ -225,16 +290,17 @@ impl PropStore {
             let record = &self.records[pos];
             if (record.props.size, record.props.mtime) != (index.size(id), index.content_date(id))
                 || !self.is_stale(index, id)
-                || !keep(&record.path, id)
+                || !keep(&record.path(&self.folders), id)
             {
                 continue;
             }
             self.forget(id);
             let record = &mut self.records[pos];
-            let before = record.bytes();
+            let before = record.bytes(&self.folders);
             let owner = std::mem::replace(&mut record.owner, index.perm(id).uid);
-            (record.id, record.path) = (id, index.lookup_path(id).into());
-            let after = record.bytes();
+            record.id = id;
+            (record.folder, record.name) = self.folders.split(&index.lookup_path(id));
+            let after = record.bytes(&self.folders);
             self.dead = self.dead.saturating_sub(before);
             let used = self.used.entry(owner).or_default();
             *used = used.saturating_sub(before);
@@ -251,7 +317,7 @@ impl PropStore {
         if let Some(pos) = self.by_id.remove(&id) {
             let record = &mut self.records[pos as usize];
             record.id = NO_ENTRY;
-            self.dead += record.bytes();
+            self.dead += record.bytes(&self.folders);
         }
     }
 
@@ -291,15 +357,16 @@ impl PropStore {
                 Packed::new(&Props { size: props.size, mtime: props.mtime, ..Props::default() })
             };
             let record = &mut self.records[self.by_id[&id] as usize];
-            let before = record.bytes();
+            let before = record.bytes(&self.folders);
             (record.props, record.marks) = (packed, marks);
             let used = self.used.entry(record.owner).or_default();
-            *used = (*used + record.bytes()).saturating_sub(before);
+            *used = (*used + record.bytes(&self.folders)).saturating_sub(before);
             return;
         }
         // Kept in the form `attach` finds paths by, or on Windows every record was dropped at the next attach.
-        let record = Record { id, marks, path: index.lookup_path(id).into(), props: packed, owner };
-        let bytes = record.bytes();
+        let (folder, name) = self.folders.split(&index.lookup_path(id));
+        let record = Record { id, marks, folder, name, props: packed, owner };
+        let bytes = record.bytes(&self.folders);
         if !self.has_room(owner, bytes) {
             self.full.insert(owner);
             return;
@@ -317,8 +384,10 @@ impl PropStore {
             let mut record = Vec::new();
             for r in &self.records {
                 record.clear();
-                record.extend_from_slice(&(r.path.len() as u32).to_le_bytes());
-                record.extend_from_slice(&r.path);
+                let folder = &self.folders.list[r.folder as usize];
+                record.extend_from_slice(&((folder.len() + r.name.len()) as u32).to_le_bytes());
+                record.extend_from_slice(folder);
+                record.extend_from_slice(&r.name);
                 record.extend_from_slice(&r.marks.to_le_bytes());
                 put_props(&mut record, &r.props.unpack());
                 out.write_all(&record)?;
@@ -343,17 +412,18 @@ impl PropStore {
         let count = r.u32().ok_or_else(bad)? as usize;
         // A record is at least its path length and the fixed fields.
         let mut records = Vec::with_capacity(count.min(data.len() / 64));
+        let mut folders = Folders::default();
         for _ in 0..count {
             let len = r.u32().ok_or_else(bad)? as usize;
-            let path = r.take(len).ok_or_else(bad)?.into();
+            let (folder, name) = folders.split(r.take(len).ok_or_else(bad)?);
             let marks = r.u32().ok_or_else(bad)?;
             let props = Packed::new(&get_props(&mut r).ok_or_else(bad)?);
-            records.push(Record { id: NO_ENTRY, marks, path, props, owner: 0 });
+            records.push(Record { id: NO_ENTRY, marks, folder, name, props, owner: 0 });
         }
         if !r.0.is_empty() {
             return Err(bad());
         }
-        Ok(PropStore { records, ..PropStore::default() })
+        Ok(PropStore { records, folders, ..PropStore::default() })
     }
 }
 
