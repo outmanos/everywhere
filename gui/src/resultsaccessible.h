@@ -20,7 +20,8 @@ void describe(QAbstractItemView *view);
 bool tellCurrent(QAbstractItemView *view, const QModelIndex &current);
 bool tellSelected(QAbstractItemView *view, const QItemSelection &selected, const QItemSelection &deselected);
 
-// Drags what is selected in a view of results with a picture: the thumbnail of the current file, or what `otherwise` draws.
+// Drags what is selected in a view of results with a picture: on Windows as Explorer does; elsewhere, and for what Explorer
+// does not know, the thumbnail of the current file, or what `otherwise` draws.
 // False when there is neither; true also when the view went away meanwhile.
 bool dragByPicture(QAbstractItemView *view, Qt::DropActions actions, const std::function<QPixmap()> &otherwise = {});
 

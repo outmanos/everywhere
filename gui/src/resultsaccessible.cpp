@@ -1,5 +1,7 @@
 #include "resultsaccessible.h"
+#include "files.h"
 #include "resultmodel.h"
+#include "windowsclipboard.h"
 
 #include <QAbstractItemView>
 #include <QAccessible>
@@ -9,6 +11,7 @@
 #include <QItemSelectionModel>
 #include <QMimeData>
 #include <QPointer>
+#include <QUrl>
 #include <QTableView>
 #include <QWindow>
 
@@ -370,6 +373,15 @@ bool dragByPicture(QAbstractItemView *view, Qt::DropActions actions, const std::
     // First: the list may change while the picture is read.
     std::unique_ptr<QMimeData> mime(results->mimeData(rows));
     if (!mime) return false;
+#ifdef Q_OS_WIN
+    // Files and nothing else beside them (a drag from the Path column says more, or is text).
+    if (mime->hasUrls() && mime->formats().size() == 1) {
+        QStringList paths;
+        for (const QUrl &url : mime->urls())
+            if (url.isLocalFile()) paths << Files::fromUrl(url);
+        if (paths.size() == mime->urls().size() && WindowsClipboard::dragFiles(view->window()->winId(), paths, actions)) return true;
+    }
+#endif
     const QPixmap drawn = otherwise ? otherwise() : QPixmap();
     const QPointer<QAbstractItemView> alive(view);
     QPixmap picture = results->dragPicture(view->currentIndex().row(), static_cast<int>(rows.size()));

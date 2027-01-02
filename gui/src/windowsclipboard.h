@@ -4,6 +4,7 @@
 
 #ifdef Q_OS_WIN
 
+#include <Qt>
 #include <QString>
 #include <QStringList>
 
@@ -14,6 +15,9 @@ namespace WindowsClipboard {
 bool copyFiles(const QStringList &paths, bool move, QString *error);
 // True when the Windows clipboard currently holds a cut (move) file selection.
 bool isCutSelection();
+// Drags files as Explorer does, until they are dropped: the picture of them is the shell's, which also says what a drop
+// would do. False when the shell cannot have them all (a path it does not know); nothing was dragged then.
+bool dragFiles(quintptr window, const QStringList &paths, Qt::DropActions actions);
 }  // namespace WindowsClipboard
 
 #endif

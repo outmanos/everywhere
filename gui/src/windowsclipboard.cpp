@@ -287,6 +287,41 @@ bool isCutSelection() {
     return move;
 }
 
+bool dragFiles(quintptr window, const QStringList &paths, Qt::DropActions actions) {
+    // Each one is looked up before the drag begins.
+    constexpr qsizetype Most = 1000;
+    if (!onScreen() || paths.isEmpty() || paths.size() > Most) return false;
+    OleSession ole;
+    if (!ole.usable()) return false;
+    std::vector<PIDLIST_ABSOLUTE> ids;
+    bool ok = true;
+    for (const QString &path : paths) {
+        PIDLIST_ABSOLUTE id = nullptr;
+        ok = SUCCEEDED(SHParseDisplayName(QDir::toNativeSeparators(path).toStdWString().c_str(), nullptr, &id, 0, nullptr)) && id;
+        if (!ok) break;
+        ids.push_back(id);
+    }
+    IShellItemArray *items = nullptr;
+    IDataObject *data = nullptr;
+    ok = ok && SUCCEEDED(SHCreateShellItemArrayFromIDLists(static_cast<UINT>(ids.size()), const_cast<PCIDLIST_ABSOLUTE_ARRAY>(ids.data()), &items));
+    ok = ok && SUCCEEDED(items->BindToHandler(nullptr, BHID_DataObject, IID_PPV_ARGS(&data)));
+    // What takes files asks for them in this form, this window too.
+    FORMATETC files = hdropFormat();
+    ok = ok && data->QueryGetData(&files) == S_OK;
+    if (ok) {
+        DWORD effects = 0, done = 0;
+        if (actions & Qt::CopyAction) effects |= DROPEFFECT_COPY | DROPEFFECT_LINK;
+        if (actions & Qt::MoveAction) effects |= DROPEFFECT_MOVE;
+        // Without a source of our own the shell brings its own, with its picture.
+        const HRESULT result = SHDoDragDrop(reinterpret_cast<HWND>(window), data, nullptr, effects, &done);
+        ok = result == DRAGDROP_S_DROP || result == DRAGDROP_S_CANCEL;
+    }
+    if (data) data->Release();
+    if (items) items->Release();
+    for (PIDLIST_ABSOLUTE id : ids) CoTaskMemFree(id);
+    return ok;
+}
+
 }  // namespace WindowsClipboard
 
 #endif

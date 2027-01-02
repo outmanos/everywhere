@@ -2539,9 +2539,11 @@ struct Session {
     limits: Limits,
     /// How dates in a search are read (`Request::Dates`): the day before the month, the first day of the week.
     dates: Option<(bool, u8)>,
-    /// The selected entries of the last search, by path: a change to the folder makes a new index whose entries are
-    /// numbered anew, so a search that keeps the selection finds them again by path.
-    selected: Vec<Vec<u8>>,
+    /// The selected entries of the last search, by number and by path: a scan makes a new index whose entries are numbered
+    /// anew, so a search that keeps the selection finds them again by path then.
+    selected: Vec<(u32, Vec<u8>)>,
+    /// The scan their numbers are of.
+    selected_scan: u64,
     /// What was read for requests for hashes and numbers that ran out of time.
     hashes: KeptHashes,
     /// How many of the last search's hits are in their final order (a partial order covers the pages asked for).
@@ -2634,6 +2636,54 @@ impl Session {
                 searched.names(index).sort_top(index, hits, key.flags & DESCENDING != 0, self.mix, None);
             self.ordered = hits.len();
         }
+    }
+
+    /// Where in `hits` the selected entries are, as ranges of places.
+    fn places_of_selected(&self, index: &Index, scan: u64, hits: &[u32]) -> Vec<(u32, u32)> {
+        let mut wanted = vec![false; index.len()];
+        // What was deleted may be there again under another number.
+        let mut by_path: Vec<&[u8]> = Vec::new();
+        for (id, path) in &self.selected {
+            if scan == self.selected_scan && !index.is_deleted(*id) {
+                wanted[*id as usize] = true;
+            } else {
+                by_path.push(path);
+            }
+        }
+        for id in index.find_paths(&by_path).into_iter().flatten() {
+            wanted[id as usize] = true;
+        }
+        let places: Vec<u32> =
+            (0..hits.len() as u32).into_par_iter().filter(|&at| wanted[hits[at as usize] as usize]).collect();
+        ranges_of(&places)
+    }
+
+    /// The last list, when it is what `key` finds in another order, with what changed since: the files it has are then
+    /// put in the new order and not looked for again. Whether it is.
+    fn has_in_other_order(&mut self, state: &FolderIndex, snapshot: &Snapshot, key: &SearchKey) -> bool {
+        const ORDER: u8 = DESCENDING | KEEP_SELECTION;
+        let (Some((old, ..)), Some(searched), None) = (&self.results, self.searched, &self.list) else {
+            return false;
+        };
+        if old.query != key.query
+            || (old.flags ^ key.flags) & !ORDER != 0
+            || old.utc_offset != key.utc_offset
+            || old.match_options != key.match_options
+            // The same again is a refresh, which looks for the files anew.
+            || (old.sort == key.sort && (old.flags ^ key.flags) & DESCENDING == 0)
+            || old.sort == SORT_NONE
+            || SortKey::from_code(key.sort).is_none()
+            || !self.then.is_empty()
+            || self.shaping.any()
+            || searched.scan != snapshot.scan
+        {
+            return false;
+        }
+        if searched.version == snapshot.version {
+            return true;
+        }
+        let changed = state.changes.lock().unwrap_or_else(|e| e.into_inner()).since(searched.version);
+        changed.is_some_and(|changed| self.quick_update(state, snapshot, searched, &changed).is_some())
     }
 
     /// When a search only adds conjunctive terms to the last one, its hits are a subset of the last hits.
@@ -3094,10 +3144,12 @@ impl Session {
                     for (first, last) in ranges {
                         let end = (last as usize).min(hits.len() - 1);
                         if (first as usize) <= end {
-                            self.selected
-                                .extend(hits[first as usize..=end].iter().map(|&id| index.path_bytes(id)));
+                            self.selected.par_extend(
+                                hits[first as usize..=end].par_iter().map(|&id| (id, index.path_bytes(id))),
+                            );
                         }
                     }
+                    self.selected_scan = searched.scan;
                 }
                 Response::Done
             }
@@ -3172,6 +3224,23 @@ impl Session {
                             self.selected.clear();
                         }
                         fresh = true;
+                    }
+                    if fresh && self.has_in_other_order(state, &snapshot, &key) {
+                        let (old, hits, sorted) = self.results.as_mut().expect("the last list");
+                        let column = SortKey::from_code(sort);
+                        let whole = column.is_some_and(|column| index.orders_by(column));
+                        if *sorted && whole && old.sort == sort {
+                            hits.reverse(); // the other way round
+                        } else {
+                            // What the order leaves to chance is as a search would have it.
+                            if !whole {
+                                hits.par_sort_unstable();
+                            }
+                            *sorted = false;
+                            self.ordered = 0;
+                        }
+                        *old = key;
+                    } else if fresh {
                         let domain = self.refinement(
                             &key.query,
                             flags,
@@ -3397,21 +3466,8 @@ impl Session {
                     }
                     let hits = &self.results.as_ref().expect("results for this search").1;
                     // The kept selection's places in the new list, as ranges of positions (as the service answers).
-                    let mut selection: Vec<(u32, u32)> = Vec::new();
-                    if locate {
-                        let wanted: std::collections::HashSet<&[u8]> =
-                            self.selected.iter().map(Vec::as_slice).collect();
-                        for (position, &id) in hits.iter().enumerate() {
-                            if !wanted.contains(index.path_bytes(id).as_slice()) {
-                                continue;
-                            }
-                            let position = position as u32;
-                            match selection.last_mut() {
-                                Some((_, last)) if *last + 1 == position => *last = position,
-                                _ => selection.push((position, position)),
-                            }
-                        }
-                    }
+                    let selection =
+                        if locate { self.places_of_selected(index, snapshot.scan, hits) } else { Vec::new() };
                     // The properties of each row, when the window shows a property column (`PROPS`).
                     let props = (flags & PROPS != 0).then(|| state.props_for(&snapshot));
                     let mut budget = MAX_RESPONSE - 128;
@@ -6044,6 +6100,104 @@ f: network
             "the sort used the ordering kept ready"
         );
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// Another order of the last list, which is not searched for again, is the one a new search gives, and the selection
+    /// is found in it; also with changes in between, and after another scan.
+    #[test]
+    fn a_list_in_another_order_is_what_a_search_finds() {
+        let mut seed = 11u64;
+        let mut next = move |below: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % below
+        };
+        let built = |next: &mut dyn FnMut(u64) -> u64| {
+            let mut b = everywhere_core::IndexBuilder::new();
+            let dir = everywhere_core::FLAG_DIR;
+            let root = b.push(b"/made", everywhere_core::NO_PARENT, 0, 1, dir).unwrap();
+            for d in 0..8 {
+                let folder = b.push(format!("a{d}").as_bytes(), root, 0, next(5) as i64, dir).unwrap();
+                for f in 0..60 {
+                    let ext = ["txt", "jpg", "a", ""][next(4) as usize];
+                    let name = format!("a{}{f}.{ext}", ["", "b", "Z", "é"][next(4) as usize]);
+                    b.push(name.as_bytes(), folder, next(9), next(7) as i64, 0).unwrap();
+                }
+            }
+            Snapshot::of(b.build())
+        };
+        let state = folder_index(Some(PathBuf::from("/made")), None);
+        *state.current.write().unwrap() = Arc::new(Snapshot { version: 1, scan: 1, ..built(&mut next) });
+        let sorts = [
+            SortKey::Name,
+            SortKey::Path,
+            SortKey::Size,
+            SortKey::Extension,
+            SortKey::Modified,
+            SortKey::Attributes,
+            SortKey::NameLength,
+            SortKey::RunCount,
+            SortKey::Length,
+        ];
+        for (query, mix) in
+            [("", false), ("", true), ("ext:txt", false), ("a1", true), ("size:>3", false), ("file:", false)]
+        {
+            let mut session = Session::default();
+            let options = Request::SortOptions { mix, then: Vec::new() };
+            session.answer(&state, options.clone());
+            for step in 0..60u64 {
+                if next(5) == 0 {
+                    *state.rest_until.lock().unwrap() = None;
+                    let (folder, file) = (next(8), next(60));
+                    let changes = vec![Change::Upsert {
+                        path: format!("/made/a{folder}/a{file}.txt").into_bytes(),
+                        size: next(9),
+                        mtime: next(7) as i64,
+                        flags: 0,
+                        perm: everywhere_core::Perm::OPEN,
+                        stamps: everywhere_core::Stamps::default(),
+                    }];
+                    state.apply_live(changes);
+                }
+                if step == 40 {
+                    let current = state.current.read().unwrap();
+                    let (version, scan) = (current.version + 1, current.scan + 1);
+                    drop(current);
+                    *state.current.write().unwrap() =
+                        Arc::new(Snapshot { version, scan, ..built(&mut next) });
+                }
+                let before = session.results.as_ref().map_or(0, |(_, hits, _)| hits.len() as u64);
+                if before > 0 && next(2) == 0 {
+                    let first = next(before) as u32;
+                    session
+                        .answer(&state, Request::Selection { ranges: vec![(first, first + next(4) as u32)] });
+                }
+                let search = Request::Search {
+                    query: query.into(),
+                    flags: FRESH | KEEP_SELECTION | if next(2) == 0 { DESCENDING } else { 0 },
+                    sort: sorts[next(sorts.len() as u64) as usize].code(),
+                    utc_offset: 0,
+                    offset: 0,
+                    limit: [3, 1000][next(2) as usize],
+                    match_options: 0,
+                };
+                let mut fresh = Session { selected: session.selected.clone(), ..Session::default() };
+                fresh.selected_scan = session.selected_scan;
+                fresh.answer(&state, options.clone());
+                let (got, want) =
+                    (session.answer(&state, search.clone()), fresh.answer(&state, search.clone()));
+                assert_eq!(got, want, "{query} mix {mix} step {step} {search:?}");
+                let Response::Results { selection, .. } = got else { panic!("no results") };
+                let snapshot = Arc::clone(&state.current.read().unwrap());
+                let index = snapshot.index.as_ref().unwrap();
+                let hits = &session.results.as_ref().unwrap().1;
+                let wanted: std::collections::HashSet<_> =
+                    session.selected.iter().map(|(_, path)| path.clone()).collect();
+                let places: Vec<u32> = (0..hits.len() as u32)
+                    .filter(|&at| wanted.contains(&index.path_bytes(hits[at as usize])))
+                    .collect();
+                assert_eq!(selection, ranges_of(&places));
+            }
+        }
     }
 
     /// A change that came while a search looked at the index goes into a copy, and the orderings go on with that one; the

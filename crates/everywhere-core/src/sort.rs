@@ -1541,7 +1541,7 @@ impl Index {
 }
 
 /// From so many hits on, a list is picked out of an order of everything when it is a good part of it.
-const BROAD: usize = 20_000;
+pub(crate) const BROAD: usize = 20_000;
 const ORDER_MAGIC: &[u8; 8] = b"EVWHNO01";
 
 /// What `hits` are, by number: 0 for an entry that is not among them, 1 for a file, 2 for a folder. Looked up in the order
@@ -1549,8 +1549,15 @@ const ORDER_MAGIC: &[u8; 8] = b"EVWHNO01";
 pub(crate) fn kinds(index: &Index, entries: usize, hits: &[u32]) -> Vec<u8> {
     let mut kinds = vec![0u8; entries];
     for &id in hits {
-        kinds[id as usize] = 1 + u8::from(index.is_dir(id));
+        kinds[id as usize] = 1;
     }
+    let part = |(part, kinds): (usize, &mut [u8])| {
+        let first = part << 16;
+        for (at, kind) in kinds.iter_mut().enumerate().filter(|(_, kind)| **kind == 1) {
+            *kind += u8::from(index.is_dir((first + at) as u32));
+        }
+    };
+    kinds.par_chunks_mut(1 << 16).enumerate().for_each(part);
     kinds
 }
 
@@ -1622,10 +1629,20 @@ impl NameOrder {
     /// Every live entry in the order `Index::sort_hits_mixed` gives with `mix`, for a field the index has; `None` for the
     /// other keys. The names are in order already, so only a number for each entry is compared.
     pub(crate) fn by_field(&self, index: &Index, key: SortKey) -> Option<Vec<u32>> {
+        self.by_field_of(index, key, self.order.par_iter().copied())
+    }
+
+    /// The same for some of the entries, without those that were deleted.
+    pub(crate) fn by_field_of(
+        &self,
+        index: &Index,
+        key: SortKey,
+        ids: impl ParallelIterator<Item = u32> + Clone,
+    ) -> Option<Vec<u32>> {
         let signed = |value: i64| value as u64 ^ (1 << 63);
-        let live = || self.order.par_iter().copied().enumerate().filter(|&(_, id)| !index.is_deleted(id));
+        let live = || ids.clone().filter(|&id| !index.is_deleted(id));
         let sorted = |value: &(dyn Fn(u32) -> u64 + Sync)| {
-            let mut keyed: Vec<(u64, u32)> = live().map(|(place, id)| (value(id), place as u32)).collect();
+            let mut keyed: Vec<(u64, u32)> = live().map(|id| (value(id), self.rank[id as usize])).collect();
             keyed.par_sort_unstable();
             Some(keyed.into_par_iter().map(|(_, place)| self.order[place as usize]).collect())
         };
@@ -1640,7 +1657,7 @@ impl NameOrder {
             SortKey::Extension => {
                 // Many files, few extensions.
                 let mut all: Vec<&[u8]> = live()
-                    .fold(HashSet::new, |mut some, (_, id)| {
+                    .fold(HashSet::new, |mut some, id| {
                         some.insert(index.sort_extension(id));
                         some
                     })

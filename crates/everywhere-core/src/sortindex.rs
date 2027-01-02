@@ -1,6 +1,6 @@
 //! Bounded, incremental orderings for broad metadata searches. IDs survive ordinary updates;
 //! callers invalidate the epoch on compaction/rescan and supply changed IDs after each update.
-use crate::sort::{kinds, pick};
+use crate::sort::{BROAD, kinds, pick};
 use crate::{Index, NameOrder, SortKey};
 use rayon::prelude::*;
 use std::cmp::Ordering;
@@ -80,19 +80,30 @@ impl MetadataOrders {
         names: Option<&NameOrder>,
     ) -> bool {
         // An order by a field the index leaves out would be as old as the last look at the disk.
-        if !KEYS.contains(&key)
-            || index.leaves_out(key)
-            || hits.len() < index.len() / 16
-            || index.len().saturating_mul(4) > BUDGET
-        {
+        if !KEYS.contains(&key) || index.leaves_out(key) || index.len().saturating_mul(4) > BUDGET {
             return false;
         }
-        let at = self.ensure(index, key, epoch, names);
-        let entry = &mut self.entries[at];
-        entry.used = self.clock;
-        let kinds = kinds(index, index.len(), hits);
-        if key == SortKey::Size || key == SortKey::Extension && !mix {
-            let (mut folders, files) = pick(&entry.ids, &kinds, descending, false);
+        // The folders apart (in `files` with them otherwise), each in order.
+        let apart = key == SortKey::Size || key == SortKey::Extension && !mix;
+        // A small part of the entries is sorted by itself, not looked for in an order of all of them.
+        let few = hits.len() < index.len() / 16 && !(hits.len() >= BROAD && self.ready(key, epoch));
+        let (mut folders, files) = if few {
+            let Some(names) = names.filter(|names| names.fits(index.len())) else { return false };
+            let Some(mut ids) = names.by_field_of(index, key, hits.par_iter().copied()) else { return false };
+            if ids.len() != hits.len() {
+                return false;
+            }
+            if descending {
+                ids.reverse();
+            }
+            ids.into_iter().partition(|&id| apart && index.is_dir(id))
+        } else {
+            let at = self.ensure(index, key, epoch, names);
+            let entry = &mut self.entries[at];
+            entry.used = self.clock;
+            pick(&entry.ids, &kinds(index, index.len(), hits), descending, !apart)
+        };
+        if apart {
             // File sizes are shared metadata. Folder totals belong to the caller's visibility scope.
             if key == SortKey::Size {
                 match (names.filter(|names| names.fits(index.len())), totals) {
@@ -128,9 +139,8 @@ impl MetadataOrders {
                 hits.extend(b);
             }
         } else {
-            let (_, picked) = pick(&entry.ids, &kinds, descending, true);
-            debug_assert_eq!(picked.len(), hits.len());
-            *hits = picked;
+            debug_assert_eq!(files.len(), hits.len());
+            *hits = files;
         }
         self.hits += 1;
         true
