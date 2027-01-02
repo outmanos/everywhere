@@ -897,6 +897,42 @@ fn a_mount_made_later_is_read_and_one_taken_away_leaves_the_index() {
 }
 
 #[test]
+fn a_drive_without_a_watch_is_read_again_when_it_was_written_to() {
+    let (a, b) = (b"/a".to_vec(), b"/b".to_vec());
+    let look = |of_a, of_b| HashMap::from([(a.clone(), (of_a, (9, 9))), (b.clone(), (5, (of_b, 9)))]);
+    let mut writes = Writes::default();
+    let none: &[Vec<u8>] = &[];
+    assert_eq!(writes.changed(&look(1, 7)), none, "both were just read");
+    assert_eq!(writes.changed(&look(2, 7)), none, "more may follow");
+    assert_eq!(writes.changed(&look(3, 7)), none);
+    assert_eq!(writes.changed(&look(3, 7)), std::slice::from_ref(&a), "something was written to its device");
+    writes.read(std::slice::from_ref(&a), &look(3, 7), Duration::ZERO);
+    assert_eq!(writes.changed(&look(3, 7)), none);
+    writes.changed(&look(3, 6));
+    assert_eq!(writes.changed(&look(3, 6)), std::slice::from_ref(&b), "there is less room on it");
+    writes.read(std::slice::from_ref(&b), &look(3, 6), Duration::from_secs(60));
+    writes.changed(&look(3, 4));
+    assert_eq!(writes.changed(&look(3, 4)), none, "one that takes long to read rests in between");
+    writes.changed(&HashMap::new());
+    assert_eq!(writes.changed(&look(8, 8)), none, "put in again it is read as a new one");
+    // The mounts of this computer that are looked at: none that are followed, and no network drive.
+    let base = std::env::temp_dir();
+    let (state, dir) = state_for_test(IndexBuilder::new().build(), "written");
+    let line = |kind: &str| format!("41 1 0:41 / {} rw - {kind} /dev/none rw\n", base.display());
+    let at = base.as_os_str().as_encoded_bytes().to_vec();
+    assert!(state.written_unwatched(&line("exfat"), &[]).is_empty());
+    let looked = state.written_unwatched(&line("exfat"), std::slice::from_ref(&at));
+    assert!(looked[&at].1.0 > 0, "its room is known");
+    assert!(state.written_unwatched(&line("fuse.sshfs"), std::slice::from_ref(&at)).is_empty());
+    let twice = format!("40 1 0:41 / / rw - exfat /dev/none rw\n{}", line("exfat"));
+    assert!(
+        state.written_unwatched(&twice, std::slice::from_ref(&at)).is_empty(),
+        "a followed drive once more"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn one_mount_is_read_again_and_the_others_stay() {
     use std::fs;
     let base = std::env::temp_dir().join(format!("everywhered-mounts-{}", std::process::id()));

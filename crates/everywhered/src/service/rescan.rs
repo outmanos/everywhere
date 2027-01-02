@@ -12,6 +12,78 @@ pub(super) const MOUNT_CHECK: Duration = Duration::from_secs(3);
 /// schedule: it has no watch (see the rescan thread).
 pub(super) const UNWATCHED_RESCAN_SECONDS: u32 = 300;
 
+/// How much was written to a device, and the blocks and files its file system has room for.
+pub(super) type Written = (u64, (u64, u64));
+
+/// How much was written to every disk and part of one since the start, in sectors, by its number (`8:1`) and by its name.
+fn written_to_disks() -> HashMap<String, u64> {
+    let mut out = HashMap::new();
+    for line in std::fs::read_to_string("/proc/diskstats").unwrap_or_default().lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if let Some(written) = fields.get(9).and_then(|written| written.parse().ok()) {
+            out.insert(format!("{}:{}", fields[0], fields[1]), written);
+            out.insert(fields[2].to_owned(), written);
+        }
+    }
+    out
+}
+
+/// Which of the mounts no watch follows were written to since they were read.
+#[derive(Default)]
+pub(super) struct Writes(HashMap<Vec<u8>, Write>);
+
+struct Write {
+    when_read: Written,
+    last: Written,
+    /// Since when it is another than when it was read.
+    since: Option<Instant>,
+    /// It is not read again before this.
+    rest: Instant,
+}
+
+impl Writes {
+    /// Reading a drive again takes at most this part of the time while something goes on writing to it.
+    const REST: u32 = 30;
+    /// A drive is read when nothing was written between two looks: one is often taken out right after the last file is on
+    /// it, and cannot be while it is read. One that is written to all the time does not wait longer than this.
+    const LONGEST: Duration = Duration::from_secs(30);
+
+    /// Those to read again now. One that is new here was read just before, or is about to be.
+    pub(super) fn changed(&mut self, now: &HashMap<Vec<u8>, Written>) -> Vec<Vec<u8>> {
+        self.0.retain(|mount, _| now.contains_key(mount));
+        let mut changed = Vec::new();
+        for (mount, &written) in now {
+            let write = self.0.entry(mount.clone()).or_insert_with(|| Write {
+                when_read: written,
+                last: written,
+                since: None,
+                rest: Instant::now(),
+            });
+            let quiet = std::mem::replace(&mut write.last, written) == written;
+            if write.when_read == written {
+                write.since = None;
+                continue;
+            }
+            let since = *write.since.get_or_insert_with(Instant::now);
+            if (quiet || since.elapsed() >= Self::LONGEST) && Instant::now() >= write.rest {
+                changed.push(mount.clone());
+            }
+        }
+        changed.sort();
+        changed
+    }
+
+    /// These were read, or could not be, which took so long.
+    pub(super) fn read(&mut self, mounts: &[Vec<u8>], now: &HashMap<Vec<u8>, Written>, took: Duration) {
+        for mount in mounts {
+            if let Some(&written) = now.get(mount) {
+                let rest = Instant::now() + took * Self::REST;
+                self.0.insert(mount.clone(), Write { when_read: written, last: written, since: None, rest });
+            }
+        }
+    }
+}
+
 /// `old` with `fresh` in place of what it has of the mount at `mount_point`, or nothing, and its name order made from
 /// `before`. The rest of the index stays as it is and keeps its order: the mount's entries are sorted and merged in.
 pub(super) fn with_mount(
@@ -261,18 +333,46 @@ impl State {
         if on_demand.is_empty() {
             return HashMap::new();
         }
-        let disks = std::fs::read_to_string("/proc/diskstats").unwrap_or_default();
-        let written: HashMap<String, u64> = disks
-            .lines()
-            .filter_map(|line| {
-                let fields: Vec<&str> = line.split_whitespace().collect();
-                Some((format!("{}:{}", fields.first()?, fields.get(1)?), fields.get(9)?.parse().ok()?))
-            })
-            .collect();
+        let written = written_to_disks();
         on_demand
             .into_iter()
             .filter_map(|(point, (_, device))| Some((point, *written.get(&device)?)))
             .collect()
+    }
+
+    /// What tells of changes on the mounts no watch follows: how much was written to the device of each, which comes some
+    /// seconds after the change, and the room that is left, which comes at once. Nothing is read from the drive for it. Those
+    /// made by a visit are left out (a look would be one), and so are what another program or computer answers for and
+    /// another mount of a drive that is followed: something is written to the system's drive all the time.
+    pub(super) fn written_unwatched(
+        &self,
+        mountinfo: &str,
+        unwatched: &[Vec<u8>],
+    ) -> HashMap<Vec<u8>, Written> {
+        let later = lock(&self.later_mounts).clone();
+        let visited = on_demand(mountinfo);
+        let (mut mounts, others): (Vec<_>, Vec<_>) = parse_mountinfo(mountinfo)
+            .into_iter()
+            .partition(|m| later.contains(&m.mount_point) || unwatched.contains(&m.mount_point));
+        let followed: HashSet<&str> = others.iter().map(|m| m.source.as_str()).collect();
+        mounts.retain(|m| {
+            !visited.contains_key(&m.mount_point)
+                && !everywhere_core::mounts::is_network(&m.fstype)
+                && !followed.contains(m.source.as_str())
+        });
+        if mounts.is_empty() {
+            return HashMap::new();
+        }
+        let disks = written_to_disks();
+        let of = |m: everywhere_core::mounts::Mount| {
+            // By its name: btrfs has a number of its own. (`/dev/mapper/...` is a link.)
+            let device = std::fs::canonicalize(&m.source).ok();
+            let name = device.as_ref().and_then(|device| device.file_name()?.to_str());
+            let written = name.and_then(|name| disks.get(name)).copied().unwrap_or(0);
+            let room = everywhere_sys::room_left(Path::new(std::ffi::OsStr::from_bytes(&m.mount_point)));
+            (m.mount_point, (written, room.unwrap_or_default()))
+        };
+        mounts.into_iter().map(of).collect()
     }
 
     /// Brings the indexed mounts in line with a mount table read again: a mount gone is taken out of the index

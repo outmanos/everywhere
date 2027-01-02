@@ -316,6 +316,20 @@ pub fn files_in_use(path: &Path) -> io::Result<u64> {
     })
 }
 
+/// How many blocks and how many more files the file system the folder `path` is on has room for. No part of the path may be a
+/// symbolic link.
+pub fn room_left(path: &Path) -> io::Result<(u64, u64)> {
+    let folder =
+        open_without_links(path, libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)?;
+    let mut st = std::mem::MaybeUninit::<libc::statfs>::zeroed();
+    // SAFETY: fstatfs fills the `statfs` it is given; `st` is valid for writes and the
+    // descriptor stays open for the call.
+    cvt(unsafe { libc::fstatfs(folder.as_raw_fd(), st.as_mut_ptr()) })?;
+    // SAFETY: fstatfs succeeded, so the struct is initialized.
+    let st = unsafe { st.assume_init() };
+    Ok((st.f_bfree, st.f_ffree))
+}
+
 /// The id of the file system `file` is on, in the form fanotify events carry it.
 pub fn filesystem_id(file: &File) -> io::Result<[u8; 8]> {
     let mut st = std::mem::MaybeUninit::<libc::statfs>::zeroed();

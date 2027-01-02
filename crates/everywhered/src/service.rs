@@ -866,6 +866,7 @@ pub fn run() -> io::Result<()> {
         let mut mounts_read = Instant::now();
         worker.other_mounts(&lock(&worker.indexed_mounts).clone(), &mountinfo);
         let mut written_when_read: HashMap<Vec<u8>, u64> = HashMap::new();
+        let mut writes = Writes::default();
         // Since when, and for how long, nothing is read again because changes were lost.
         let mut resting = None;
         let mut schedules: Vec<Schedule> = parse_mountinfo(&mountinfo)
@@ -891,7 +892,8 @@ pub fn run() -> io::Result<()> {
             while rescan_rx.try_recv().is_ok() {} // one rescan answers all requests so far
             // Mounts made or taken away since: the mount table is read again every few seconds. A new mount is
             // read by walking it, but for FAT and exFAT (the other raw devices and the watches were set up as
-            // root, before the privileges were dropped), and it is not followed live: it is read again on its schedule.
+            // root, before the privileges were dropped), and it is not followed live: it is read again when something was
+            // written to it, and on its schedule.
             if mounts_read.elapsed() >= MOUNT_CHECK {
                 mounts_read = Instant::now();
                 let now = std::fs::read_to_string("/proc/1/mountinfo");
@@ -907,10 +909,18 @@ pub fn run() -> io::Result<()> {
                         written_when_read.remove(&mount);
                         new.push(mount.clone());
                         eprintln!(
-                            "everywhered: {} was mounted: read now and every {seconds} s, not followed live",
+                            "everywhered: {} was mounted: read now, when it is written to and every {seconds} s, not followed live",
                             String::from_utf8_lossy(&mount)
                         );
                     }
+                    // Looked at before the reading, which can miss what is written meanwhile.
+                    let looked = worker.written_unwatched(&mountinfo, &unwatched);
+                    for mount in writes.changed(&looked) {
+                        if !new.contains(&mount) {
+                            new.push(mount);
+                        }
+                    }
+                    let began = Instant::now();
                     // Before whatever else is due, which can be all the drives: somebody has just put it in. One that
                     // cannot be read stays due.
                     let written =
@@ -923,6 +933,7 @@ pub fn run() -> io::Result<()> {
                         written_when_read
                             .extend(written.into_iter().filter(|(mount, _)| new.contains(mount)));
                     }
+                    writes.read(&new, &looked, began.elapsed());
                 }
             }
             let mut mounts = std::mem::take(&mut *lock(&worker.rescan_mounts));
