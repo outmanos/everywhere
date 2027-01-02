@@ -669,6 +669,25 @@ pub fn release_freed_memory() {
     }
 }
 
+/// Has the disks serve this thread only while no other program wants them (where the scheduler of a disk knows that), for
+/// what is read in the background.
+pub fn read_when_idle() -> io::Result<()> {
+    // From linux/ioprio.h; the libc crate has none of them.
+    const IOPRIO_WHO_PROCESS: libc::c_int = 1;
+    const IOPRIO_CLASS_IDLE: libc::c_int = 3;
+    const IOPRIO_CLASS_SHIFT: libc::c_int = 13;
+    // SAFETY: the call takes three numbers; 0 is the calling thread.
+    let set = unsafe {
+        libc::syscall(
+            libc::SYS_ioprio_set,
+            IOPRIO_WHO_PROCESS,
+            0 as libc::c_int,
+            IOPRIO_CLASS_IDLE << IOPRIO_CLASS_SHIFT,
+        )
+    };
+    if set == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+
 /// Whether this process is running as root.
 pub fn is_root() -> bool {
     // SAFETY: geteuid has no preconditions.
@@ -911,6 +930,20 @@ pub fn filesystem_label(path: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thread_that_reads_when_idle_does_so_alone() {
+        let class = || {
+            // SAFETY: the call takes two numbers; 1 and 0 are this thread.
+            unsafe { libc::syscall(libc::SYS_ioprio_get, 1 as libc::c_int, 0 as libc::c_int) >> 13 }
+        };
+        let before = class();
+        let inside = std::thread::spawn(move || {
+            read_when_idle().unwrap();
+            class()
+        });
+        assert_eq!((inside.join().unwrap(), class()), (3, before));
+    }
 
     #[test]
     fn folders_deeper_than_the_kernel_takes_a_path_for() {

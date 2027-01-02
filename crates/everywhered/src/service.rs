@@ -1137,6 +1137,10 @@ pub fn run() -> io::Result<()> {
     // changed or the last pass found more to do.
     let reader = state.clone();
     let properties = move || {
+        #[cfg(target_os = "linux")]
+        if let Err(error) = everywhere_sys::read_when_idle() {
+            eprintln!("everywhered: properties are read like anything else: {error}");
+        }
         let mut seen = u64::MAX;
         let mut more = false;
         loop {

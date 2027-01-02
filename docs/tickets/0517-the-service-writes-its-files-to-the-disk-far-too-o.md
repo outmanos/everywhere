@@ -23,7 +23,12 @@ database once a day and when it ends, as its settings have it.
 Now each file is written as often as makes a gigabyte a day, once a day at the least, and when the service or the window
 ends. What a crash loses by that is read from the drives again (the index, properties, hashes) or is history (the journal).
 
-To look at still: what is read, at rest and while files change, beside Everything on Windows.
+Reads on Linux (a PC with 1.1 million entries): at rest the service uses 20 ms of a processor in 15 seconds, with four files
+changed a second 30 ms. Properties are read once for each media file, document and program and again when it changed: 1.5 KB
+of a library, 50 KB of an mp3, 200 KB of a PDF, about 40 MB for all of that PC. Everything reads none until it is asked to
+index them. That reading now gives way to other programs on Linux too, as it did on Windows.
+
+To look at still: the reads beside Everything on Windows.
 
 ## Done when
 
