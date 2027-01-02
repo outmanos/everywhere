@@ -2540,7 +2540,7 @@ struct Session {
     /// How dates in a search are read (`Request::Dates`): the day before the month, the first day of the week.
     dates: Option<(bool, u8)>,
     /// The selected entries of the last search, by number and by path: a scan makes a new index whose entries are numbered
-    /// anew, so a search that keeps the selection finds them again by path then.
+    /// anew, so a search that keeps the selection finds them again by path then (`Index::lookup_path`).
     selected: Vec<(u32, Vec<u8>)>,
     /// The scan their numbers are of.
     selected_scan: u64,
@@ -3145,7 +3145,7 @@ impl Session {
                         let end = (last as usize).min(hits.len() - 1);
                         if (first as usize) <= end {
                             self.selected.par_extend(
-                                hits[first as usize..=end].par_iter().map(|&id| (id, index.path_bytes(id))),
+                                hits[first as usize..=end].par_iter().map(|&id| (id, index.lookup_path(id))),
                             );
                         }
                     }
@@ -6115,11 +6115,15 @@ f: network
             let mut b = everywhere_core::IndexBuilder::new();
             let dir = everywhere_core::FLAG_DIR;
             let root = b.push(b"/made", everywhere_core::NO_PARENT, 0, 1, dir).unwrap();
-            for d in 0..8 {
+            // Every entry has another number in the next one, and the same path.
+            for i in 0..=next(5) {
+                b.push(format!("new {i}").as_bytes(), root, 0, 1, dir).unwrap();
+            }
+            for d in 0..8usize {
                 let folder = b.push(format!("a{d}").as_bytes(), root, 0, next(5) as i64, dir).unwrap();
-                for f in 0..60 {
-                    let ext = ["txt", "jpg", "a", ""][next(4) as usize];
-                    let name = format!("a{}{f}.{ext}", ["", "b", "Z", "é"][next(4) as usize]);
+                for f in 0..60usize {
+                    let ext = ["txt", "jpg", "a", ""][(d * 7 + f) % 4];
+                    let name = format!("a{}{f}.{ext}", ["", "b", "Z", "é"][(d + f / 3) % 4]);
                     b.push(name.as_bytes(), folder, next(9), next(7) as i64, 0).unwrap();
                 }
             }
@@ -6138,6 +6142,7 @@ f: network
             SortKey::RunCount,
             SortKey::Length,
         ];
+        let mut found_again = 0;
         for (query, mix) in
             [("", false), ("", true), ("ext:txt", false), ("a1", true), ("size:>3", false), ("file:", false)]
         {
@@ -6166,7 +6171,7 @@ f: network
                         Arc::new(Snapshot { version, scan, ..built(&mut next) });
                 }
                 let before = session.results.as_ref().map_or(0, |(_, hits, _)| hits.len() as u64);
-                if before > 0 && next(2) == 0 {
+                if before > 0 && step != 40 && (step == 39 || next(2) == 0) {
                     let first = next(before) as u32;
                     session
                         .answer(&state, Request::Selection { ranges: vec![(first, first + next(4) as u32)] });
@@ -6193,11 +6198,13 @@ f: network
                 let wanted: std::collections::HashSet<_> =
                     session.selected.iter().map(|(_, path)| path.clone()).collect();
                 let places: Vec<u32> = (0..hits.len() as u32)
-                    .filter(|&at| wanted.contains(&index.path_bytes(hits[at as usize])))
+                    .filter(|&at| wanted.contains(&index.lookup_path(hits[at as usize])))
                     .collect();
+                found_again += usize::from(step == 40 && !places.is_empty());
                 assert_eq!(selection, ranges_of(&places));
             }
         }
+        assert!(found_again >= 4, "{found_again}");
     }
 
     /// A change that came while a search looked at the index goes into a copy, and the orderings go on with that one; the
