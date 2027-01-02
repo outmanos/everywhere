@@ -468,13 +468,12 @@ impl Context<'_> {
             | Leaf::ParentFileId(_)
             | Leaf::Bytes(_) => self.reading(leaf, self.live()),
             Leaf::Extra(extra) => self.extra(extra),
-            Leaf::Size(c) if self.totals.is_some() => {
-                let totals = self.totals.unwrap_or(&[]);
+            Leaf::Size(c) if let Some(totals) = self.totals => {
                 // A file's own size (read from the disk when sizes are left out); a folder's total.
                 self.par_bits(
                     || (),
                     |_, id| {
-                        let size = if idx.is_dir(id) { totals[id as usize] } else { idx.size(id) };
+                        let size = if idx.is_dir(id) { totals.at(id as usize) } else { idx.size(id) };
                         c.holds(i128::from(size))
                     },
                 )
@@ -519,7 +518,7 @@ impl Context<'_> {
             Leaf::Owner(uids) => {
                 // The owners come from a short table, so ask it once per distinct owner, not per entry.
                 let owned: Vec<bool> = idx.perms.iter().map(|p| uids.contains(&p.uid)).collect();
-                self.par_bits(|| (), |_, id| owned[usize::from(idx.perm[id as usize])])
+                self.par_bits(|| (), |_, id| owned[usize::from(idx.perm.at(id as usize))])
             }
             Leaf::Attributes(mask) => self.par_bits(|| (), |_, id| idx.attributes(id) & mask == *mask),
             Leaf::Offline(want) => {

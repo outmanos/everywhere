@@ -42,7 +42,7 @@ pub(super) fn order_hits<'p>(
     key: SortKey,
     descending: bool,
     extra: &SortExtra,
-    totals: Option<&[u64]>,
+    totals: Option<&everywhere_core::Sizes>,
     props: &(dyn Fn(u32) -> Option<everywhere_core::props::PropsRef<'p>> + Sync),
 ) -> Result<(), String> {
     if extra.then.iter().all(Option::is_none) {

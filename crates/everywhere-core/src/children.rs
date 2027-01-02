@@ -6,7 +6,12 @@ use std::hash::{BuildHasher, RandomState};
 
 use crate::{Index, NO_PARENT};
 
-/// An open hash table of entry numbers: 4 bytes a slot, at most three quarters full. Removed entries stay in it until it
+/// How many slots a table for `entries` has: some are free, so that one is soon found, and there is room for more.
+fn slots_for(entries: usize) -> usize {
+    entries + entries / 3 + 1024
+}
+
+/// An open hash table of entry numbers: 4 bytes a slot, at most seven eighths full. Removed entries stay in it until it
 /// is made again; who looks something up skips them.
 #[derive(Debug, Clone)]
 pub(crate) struct Children {
@@ -21,9 +26,12 @@ pub(crate) struct Children {
 
 impl Children {
     pub(crate) fn of(index: &Index) -> Self {
-        let slots = (index.len() * 3 / 2).max(1024).next_power_of_two();
-        let mut table =
-            Self { slots: vec![0; slots], used: 0, roots: Vec::new(), hasher: RandomState::new() };
+        let mut table = Self {
+            slots: vec![0; slots_for(index.len())],
+            used: 0,
+            roots: Vec::new(),
+            hasher: RandomState::new(),
+        };
         for id in 0..index.len() as u32 {
             if !index.is_deleted(id) {
                 table.add(index, id);
@@ -33,7 +41,7 @@ impl Children {
     }
 
     fn start(&self, parent: u32, name: &[u8]) -> usize {
-        self.hasher.hash_one((parent, name)) as usize & (self.slots.len() - 1)
+        ((u128::from(self.hasher.hash_one((parent, name))) * self.slots.len() as u128) >> 64) as usize
     }
 
     fn add(&mut self, index: &Index, id: u32) {
@@ -44,7 +52,7 @@ impl Children {
         }
         let mut at = self.start(parent, index.name(id));
         while self.slots[at] != 0 {
-            at = (at + 1) & (self.slots.len() - 1);
+            at = (at + 1) % self.slots.len();
         }
         self.slots[at] = id + 1;
         self.used += 1;
@@ -52,7 +60,7 @@ impl Children {
 
     /// Whether entry `index.len() - 1`, just added, fits; if not the table has to be made again.
     pub(crate) fn added(&mut self, index: &Index) -> bool {
-        if (self.used + 1) * 4 > self.slots.len() * 3 {
+        if (self.used + 1) * 8 > self.slots.len() * 7 {
             return false;
         }
         self.add(index, index.len() as u32 - 1);
@@ -69,7 +77,7 @@ impl Children {
     ) -> impl Iterator<Item = u32> + 'a {
         let start = self.start(parent, name);
         (0..self.slots.len())
-            .map(move |step| self.slots[(start + step) & (self.slots.len() - 1)])
+            .map(move |step| self.slots[(start + step) % self.slots.len()])
             .take_while(|&slot| slot != 0)
             .map(|slot| slot - 1)
             .filter(move |&id| {

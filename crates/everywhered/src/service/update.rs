@@ -147,9 +147,9 @@ impl State {
         ids.sort_unstable();
         ids.dedup();
         // The files' sizes as the list has them, for the size of all of it.
-        let file_sizes = |totals: &[u64], ids: &[u32]| -> HashMap<u32, u64> {
+        let file_sizes = |totals: &everywhere_core::Sizes, ids: &[u32]| -> HashMap<u32, u64> {
             let files = ids.iter().filter(|&&id| !index.is_dir(id));
-            files.filter_map(|&id| Some((id, *totals.get(id as usize)?))).collect()
+            files.filter_map(|&id| Some((id, totals.get(id as usize)?))).collect()
         };
         let sizes = file_sizes(&h.totals, &ids);
         // The sizes of the folders, in the place of those the list was made with unless another connection has them.
@@ -170,7 +170,7 @@ impl State {
         ids.dedup();
 
         // All of them go out of the list, and those the search finds now come in at their places.
-        let totals: &[u64] = &h.totals;
+        let totals: &everywhere_core::Sizes = &h.totals;
         let descending = flags & DESCENDING != 0;
         let run = |id: u32| {
             let (count, last) = runs.get(&id).copied().unwrap_or_default();

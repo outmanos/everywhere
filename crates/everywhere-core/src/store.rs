@@ -20,6 +20,7 @@ use std::path::Path;
 
 use bytemuck::{cast_slice, cast_slice_mut};
 
+use crate::columns::{Dates, Names, Paged, Sizes};
 use crate::{Index, NO_PARENT, Perm, omit};
 
 const MAGIC: [u8; 8] = *b"EVWIDX\0\0";
@@ -40,11 +41,32 @@ fn entry_bytes(omitted: u32) -> u64 {
         - if omitted & omit::SIZE != 0 { 8 } else { 0 }
         - if omitted & omit::MODIFIED != 0 { 8 } else { 0 }
 }
+/// How many values of an array go through memory at once.
+const AT_ONCE: usize = 1 << 13;
 /// Longest access control list a file may hold; the kernel caps xattrs at 64 KiB.
 const MAX_ACL: usize = 64 * 1024;
 
 fn bad(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("index file: {msg}"))
+}
+
+/// Writes `values` one after another.
+fn write_each<T: bytemuck::NoUninit>(f: &mut impl Write, values: impl Iterator<Item = T>) -> io::Result<()> {
+    let mut part = Vec::with_capacity(AT_ONCE);
+    for value in values {
+        part.push(value);
+        if part.len() == AT_ONCE {
+            f.write_all(cast_slice(&part))?;
+            part.clear();
+        }
+    }
+    f.write_all(cast_slice(&part))
+}
+
+fn read_all<T: bytemuck::Pod>(f: &mut impl Read, n: usize) -> io::Result<Vec<T>> {
+    let mut values = vec![T::zeroed(); n];
+    f.read_exact(cast_slice_mut(&mut values))?;
+    Ok(values)
 }
 
 impl Index {
@@ -62,7 +84,7 @@ impl Index {
         HEADER_LEN
             + 8
             + self.len() as u64 * entry_bytes(u32::from(self.omitted))
-            + self.names.len() as u64
+            + self.names.bytes() as u64
             + self.perms.len() as u64 * 12
             + 4
             + acls
@@ -85,20 +107,37 @@ impl Index {
         f.write_all(&VERSION.to_ne_bytes())?;
         f.write_all(&BYTE_ORDER.to_ne_bytes())?;
         f.write_all(&(this.len() as u64).to_ne_bytes())?;
-        f.write_all(&(this.names.len() as u64).to_ne_bytes())?;
+        f.write_all(&(this.names.bytes() as u64).to_ne_bytes())?;
         f.write_all(&u32::from(this.omitted).to_ne_bytes())?;
-        f.write_all(cast_slice(&this.name_off))?;
+        let mut start = 0u32;
+        f.write_all(&start.to_ne_bytes())?;
+        write_each(
+            &mut f,
+            (0..this.len()).map(|i| {
+                start += this.names.get(i).len() as u32 + 1;
+                start
+            }),
+        )?;
         f.write_all(cast_slice(&this.parent))?;
-        f.write_all(cast_slice(&this.size))?;
-        f.write_all(cast_slice(&this.mtime))?;
-        f.write_all(cast_slice(&this.created))?;
-        f.write_all(cast_slice(&this.accessed))?;
-        f.write_all(cast_slice(&this.changed))?;
-        f.write_all(cast_slice(&this.attrs))?;
-        f.write_all(cast_slice(&this.recent))?;
-        f.write_all(cast_slice(&this.perm))?;
+        write_each(&mut f, this.size.iter())?;
+        write_each(&mut f, this.mtime.iter())?;
+        write_each(&mut f, this.created.iter())?;
+        write_each(&mut f, this.accessed.iter())?;
+        write_each(&mut f, this.changed.iter())?;
+        write_each(&mut f, this.attrs.iter())?;
+        write_each(&mut f, this.recent.iter())?;
+        write_each(&mut f, this.perm.iter())?;
         f.write_all(&this.flags)?;
-        f.write_all(&this.names)?;
+        let mut part = Vec::with_capacity(1 << 17);
+        for i in 0..this.len() {
+            part.extend_from_slice(this.names.get(i));
+            part.push(0);
+            if part.len() >= 1 << 16 {
+                f.write_all(&part)?;
+                part.clear();
+            }
+        }
+        f.write_all(&part)?;
         f.write_all(&(this.perms.len() as u32).to_ne_bytes())?;
         let table: Vec<u32> = this.perms.iter().flat_map(|p| [p.uid, p.gid, u32::from(p.mode)]).collect();
         f.write_all(cast_slice(&table))?;
@@ -107,7 +146,7 @@ impl Index {
         let mut remap: HashMap<u32, u32> = HashMap::new();
         let mut lists: Vec<&[u8]> = Vec::new();
         let mut ids: Vec<u32> = Vec::with_capacity(this.len());
-        for &slot in &this.acl {
+        for slot in this.acl.iter() {
             if slot == 0 {
                 ids.push(0);
                 continue;
@@ -185,45 +224,55 @@ impl Index {
         let omitted = omitted as u8;
         let kept = |field: u8| if omitted & field != 0 { 0 } else { n };
         let mut idx = Index {
-            name_off: vec![0; n + 1],
             parent: vec![0; n],
-            size: vec![0; kept(omit::SIZE)],
-            mtime: vec![0; kept(omit::MODIFIED)],
-            created: vec![0; kept(omit::CREATED)],
-            accessed: vec![0; kept(omit::ACCESSED)],
-            changed: vec![0; n],
-            attrs: vec![0; kept(omit::ATTRIBUTES)],
-            recent: vec![0; n],
+            size: Default::default(),
+            mtime: Default::default(),
+            created: Default::default(),
+            accessed: Default::default(),
+            changed: Default::default(),
+            attrs: Default::default(),
+            recent: Default::default(),
             omitted,
             flags: vec![0; n],
-            perm: vec![0; n],
+            perm: Default::default(),
             perms: Vec::new(),
-            acl: vec![0; n],
+            acl: Default::default(),
             acls: Vec::new(),
             volume_labels: Vec::new(),
             lists: Vec::new(),
             network: Vec::new(),
             away: Default::default(),
             reach: None,
-            names: vec![0; names_len as usize],
-            names_folded: Vec::new(),
-            fold_off: None,
+            names: Default::default(),
             derived: Default::default(),
             children: None,
             long_paths: 0, // counted when the drives are read again
         };
-        f.read_exact(cast_slice_mut(&mut idx.name_off))?;
+        let mut starts = vec![0u32; n + 1];
+        f.read_exact(cast_slice_mut(&mut starts))?;
         f.read_exact(cast_slice_mut(&mut idx.parent))?;
-        f.read_exact(cast_slice_mut(&mut idx.size))?;
-        f.read_exact(cast_slice_mut(&mut idx.mtime))?;
-        f.read_exact(cast_slice_mut(&mut idx.created))?;
-        f.read_exact(cast_slice_mut(&mut idx.accessed))?;
-        f.read_exact(cast_slice_mut(&mut idx.changed))?;
-        f.read_exact(cast_slice_mut(&mut idx.attrs))?;
-        f.read_exact(cast_slice_mut(&mut idx.recent))?;
-        f.read_exact(cast_slice_mut(&mut idx.perm))?;
+        idx.size = Sizes::of(&read_all(&mut f, kept(omit::SIZE))?);
+        idx.mtime = Dates::of(&read_all(&mut f, kept(omit::MODIFIED))?);
+        idx.created = Dates::of(&read_all(&mut f, kept(omit::CREATED))?);
+        idx.accessed = Dates::of(&read_all(&mut f, kept(omit::ACCESSED))?);
+        idx.changed = Dates::of(&read_all(&mut f, n)?);
+        idx.attrs = Paged::of(&read_all(&mut f, kept(omit::ATTRIBUTES))?);
+        idx.recent = Paged::of(&read_all(&mut f, n)?);
+        idx.perm = Paged::of(&read_all(&mut f, n)?);
         f.read_exact(&mut idx.flags)?;
-        f.read_exact(&mut idx.names)?;
+        let mut names = vec![0u8; names_len as usize];
+        f.read_exact(&mut names)?;
+        if starts[0] != 0 || starts[n] as usize != names.len() {
+            return Err(bad("name table bounds"));
+        }
+        for at in starts.windows(2) {
+            let (a, b) = (at[0], at[1]);
+            if b <= a || b as usize > names.len() || names[b as usize - 1] != 0 {
+                return Err(bad("name table entry"));
+            }
+        }
+        idx.names = Names::of_pool(&names, &starts).ok_or_else(|| bad("names do not fit"))?;
+        drop((names, starts));
         let mut count = [0u8; 4];
         f.read_exact(&mut count)?;
         let perm_rows = u32::from_ne_bytes(count) as usize;
@@ -263,7 +312,7 @@ impl Index {
             f.read_exact(&mut acl)?;
             idx.acls.push(acl);
         }
-        f.read_exact(cast_slice_mut(&mut idx.acl))?;
+        idx.acl = Paged::of(&read_all(&mut f, n)?);
         // The file system labels of the roots.
         let mut count = [0u8; 4];
         f.read_exact(&mut count).map_err(|_| bad("volume labels"))?;
@@ -290,23 +339,16 @@ impl Index {
         if used != file_len {
             return Err(bad("size does not match its header"));
         }
-        if idx.acl.iter().any(|&slot| slot as usize > acl_count) {
+        if idx.acl.iter().any(|slot| slot as usize > acl_count) {
             return Err(bad("access list reference"));
         }
 
-        if idx.name_off[0] != 0 || idx.name_off[n] as usize != idx.names.len() {
-            return Err(bad("name table bounds"));
-        }
         for i in 0..n {
-            let (a, b) = (idx.name_off[i], idx.name_off[i + 1]);
-            if b <= a || b as usize > idx.names.len() || idx.names[b as usize - 1] != 0 {
-                return Err(bad("name table entry"));
-            }
             let p = idx.parent[i];
             if p != NO_PARENT && p as usize >= i {
                 return Err(bad("parent link"));
             }
-            if idx.perm[i] as usize >= perm_rows {
+            if usize::from(idx.perm.at(i)) >= perm_rows {
                 return Err(bad("owner reference"));
             }
         }
@@ -370,7 +412,7 @@ mod tests {
         let back = Index::load(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert_eq!(back.omitted(), crate::omit::CREATED | crate::omit::ATTRIBUTES);
-        assert!(back.created.is_empty() && back.attrs.is_empty() && back.accessed.len() == full.len());
+        assert!(back.created.len() == 0 && back.attrs.len() == 0 && back.accessed.len() == full.len());
         assert_eq!(back.created(file), full.created(file));
         assert_eq!(back.attributes(file), full.attributes(file));
         assert_eq!(back.accessed(file), full.accessed(file));
@@ -386,7 +428,7 @@ mod tests {
         assert_eq!(std::fs::metadata(&path).unwrap().len(), whole - 16 * full.len() as u64);
         let back = Index::load(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
-        assert!(back.size.is_empty() && back.mtime.is_empty());
+        assert!(back.size.is_empty() && back.mtime.len() == 0);
         assert_eq!((back.size(file), back.mtime(file)), (full.size(file), full.mtime(file)));
         let copy = back.compact();
         assert_eq!(

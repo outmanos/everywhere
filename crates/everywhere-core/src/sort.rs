@@ -903,7 +903,7 @@ impl Index {
         key: SortKey,
         descending: bool,
         props: &(dyn Fn(u32) -> Option<PropsRef<'p>> + Sync),
-        totals: Option<&[u64]>,
+        totals: Option<&crate::Sizes>,
     ) {
         self.sort_hits_mixed(ids, key, descending, props, totals, false);
     }
@@ -915,7 +915,7 @@ impl Index {
         key: SortKey,
         descending: bool,
         props: &(dyn Fn(u32) -> Option<PropsRef<'p>> + Sync),
-        totals: Option<&[u64]>,
+        totals: Option<&crate::Sizes>,
         mix: bool,
     ) {
         let by_name = |a: u32, b: u32| {
@@ -992,7 +992,7 @@ impl Index {
             | SortKey::RunCount
             | SortKey::DateRun => by_keys(ids, &|_, _| Ordering::Equal),
             SortKey::Size => {
-                let size = |id: u32| totals.map_or_else(|| self.size(id), |t| t[id as usize]);
+                let size = |id: u32| totals.map_or_else(|| self.size(id), |t| t.at(id as usize));
                 ids.par_sort_unstable_by(|&a, &b| {
                     (if mix { Ordering::Equal } else { self.is_dir(b).cmp(&self.is_dir(a)) })
                         .then_with(|| size(a).cmp(&size(b)))
@@ -1077,7 +1077,7 @@ impl Index {
         ids: &mut [u32],
         keys: &[(SortKey, bool)],
         mix: bool,
-        totals: Option<&[u64]>,
+        totals: Option<&crate::Sizes>,
     ) -> Result<(), SortKey> {
         let keys: Vec<(Option<SortKey>, bool)> = keys.iter().map(|&(k, d)| (Some(k), d)).collect();
         self.sort_multi(ids, &keys, &|_, _, _| Ordering::Equal, mix, totals)
@@ -1091,7 +1091,7 @@ impl Index {
         keys: &[(Option<SortKey>, bool)],
         values: &[&(dyn Fn(u32) -> K + Sync)],
         mix: bool,
-        totals: Option<&[u64]>,
+        totals: Option<&crate::Sizes>,
     ) -> Result<(), SortKey> {
         let tables: Vec<HashMap<u32, K>> =
             values.iter().map(|value| ids.par_iter().map(|&id| (id, value(id))).collect()).collect();
@@ -1109,7 +1109,7 @@ impl Index {
         keys: &[(Option<SortKey>, bool)],
         custom: &(dyn Fn(usize, u32, u32) -> Ordering + Sync),
         mix: bool,
-        totals: Option<&[u64]>,
+        totals: Option<&crate::Sizes>,
     ) -> Result<(), SortKey> {
         if let Some(bad) = keys.iter().filter_map(|(k, _)| *k).find(|k| !Self::multi_sortable(*k)) {
             return Err(bad);
@@ -1180,7 +1180,7 @@ impl Index {
         ids: &mut [u32],
         value: &(dyn Fn(u32) -> u64 + Sync),
         descending: bool,
-        totals: Option<&[u64]>,
+        totals: Option<&crate::Sizes>,
     ) {
         self.sort_hits_by_key(ids, value, descending, totals);
     }
@@ -1191,7 +1191,7 @@ impl Index {
         ids: &mut [u32],
         value: &(dyn Fn(u32) -> K + Sync),
         descending: bool,
-        totals: Option<&[u64]>,
+        totals: Option<&crate::Sizes>,
     ) {
         self.sort_hits_sized(ids, SortKey::Name, false, &|_| None, totals);
         let mut keyed: Vec<(K, u32)> = ids.par_iter().map(|&id| (value(id), id)).collect();
@@ -1219,7 +1219,7 @@ impl Index {
     }
 
     /// The value of a field the index leaves out, as the number `key` sorts by.
-    pub fn left_out_value(&self, key: SortKey, id: u32, totals: Option<&[u64]>) -> i64 {
+    pub fn left_out_value(&self, key: SortKey, id: u32, totals: Option<&crate::Sizes>) -> i64 {
         match key {
             SortKey::Size => i64::try_from(self.shown_size(id, totals)).unwrap_or(i64::MAX),
             SortKey::Modified => self.mtime(id),
@@ -1232,7 +1232,7 @@ impl Index {
 
     /// `left_out_value` of each of `ids`, by entry number; `None` for a key whose field the index has. A sort compares
     /// an entry many times: asking the disk each time would be slow, and a file that grows meanwhile has no order.
-    fn left_out_values(&self, key: SortKey, ids: &[u32], totals: Option<&[u64]>) -> Option<Vec<i64>> {
+    fn left_out_values(&self, key: SortKey, ids: &[u32], totals: Option<&crate::Sizes>) -> Option<Vec<i64>> {
         if !self.leaves_out(key) {
             return None;
         }
@@ -1244,7 +1244,13 @@ impl Index {
         Some(by_id)
     }
 
-    pub(crate) fn cached_compare(&self, key: SortKey, a: u32, b: u32, totals: Option<&[u64]>) -> Ordering {
+    pub(crate) fn cached_compare(
+        &self,
+        key: SortKey,
+        a: u32,
+        b: u32,
+        totals: Option<&crate::Sizes>,
+    ) -> Ordering {
         self.compare_on(key, a, b, totals)
             .unwrap_or(Ordering::Equal)
             .then_with(|| collate_cmp(self.name_folded(a), self.name_folded(b)))
@@ -1268,7 +1274,7 @@ impl Index {
         key: SortKey,
         a: u32,
         b: u32,
-        totals: Option<&[u64]>,
+        totals: Option<&crate::Sizes>,
     ) -> Option<Ordering> {
         let (fa, fb) = (self.name_folded(a), self.name_folded(b));
         Some(match key {
@@ -1456,7 +1462,7 @@ impl Index {
     pub fn list_cmp(
         &self,
         (key, descending, mix): (SortKey, bool, bool),
-        totals: &[u64],
+        totals: &crate::Sizes,
         a: u32,
         b: u32,
     ) -> Ordering {
@@ -2361,9 +2367,9 @@ mod tests {
                 assert!(ids[split..].iter().all(|&id| idx.is_dir(id) == descending));
                 for group in [&ids[..split], &ids[split..]] {
                     assert!(group.windows(2).all(|w| if descending {
-                        totals[w[0] as usize] >= totals[w[1] as usize]
+                        totals.at(w[0] as usize) >= totals.at(w[1] as usize)
                     } else {
-                        totals[w[0] as usize] <= totals[w[1] as usize]
+                        totals.at(w[0] as usize) <= totals.at(w[1] as usize)
                     }));
                 }
                 if multi {
@@ -2373,9 +2379,9 @@ mod tests {
                     idx.sort_hits_mixed(&mut ids, SortKey::Size, descending, &|_| None, Some(&totals), true);
                 }
                 assert!(ids.windows(2).all(|w| if descending {
-                    totals[w[0] as usize] >= totals[w[1] as usize]
+                    totals.at(w[0] as usize) >= totals.at(w[1] as usize)
                 } else {
-                    totals[w[0] as usize] <= totals[w[1] as usize]
+                    totals.at(w[0] as usize) <= totals.at(w[1] as usize)
                 }));
             }
         }

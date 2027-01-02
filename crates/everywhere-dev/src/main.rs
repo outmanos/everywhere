@@ -7,6 +7,7 @@
 //! everywhere-dev synth <entries> [--folders N] [--db FILE]   an index of made-up names; with --db it is saved, for qbench
 //! everywhere-dev q <db> [--sort KEY] [--desc] [--limit N] <query...>   run the search language on a saved index
 //! everywhere-dev qbench <db> [--runs N] [query...]   time queries in the engine alone (the set in tools/bench/ipc-bench.ps1 when none given)
+//! everywhere-dev parts <db>             what each part of a saved index takes in memory
 //! everywhere-dev scan [--db FILE]      index every mounted volume (Linux; run as root for raw reads)
 //! everywhere-dev watch --seconds N [--db FILE]   scan, then keep the index current (Linux, root)
 //! everywhere-dev ntfs <image or device> [--db FILE] [--root NAME]
@@ -523,6 +524,20 @@ fn run() -> Res<()> {
                 first.len(),
                 again.len()
             );
+        }
+        "parts" => {
+            let idx = Index::load(Path::new(args.first().ok_or("parts needs a db file")?))?;
+            let n = idx.len().max(1) as f64;
+            let order = idx.name_order();
+            let totals = idx.folder_totals();
+            let more = [("folder sizes", totals.heap_bytes()), ("order by name", order.heap_bytes())];
+            for (what, bytes) in idx.parts().into_iter().chain(more).filter(|(_, bytes)| *bytes > 0) {
+                println!(
+                    "{what:<20} {:>8.1} MB {:>6.2} bytes each",
+                    bytes as f64 / 1048576.0,
+                    bytes as f64 / n
+                );
+            }
         }
         "synth" => {
             let entries: u32 = args.first().ok_or("synth needs an entry count")?.parse()?;

@@ -22,7 +22,7 @@ const DIRECTORY: u32 = 0x10;
 pub struct FileList {
     pub name: String,
     pub index: Index,
-    pub totals: std::sync::Arc<Vec<u64>>,
+    pub totals: std::sync::Arc<crate::Sizes>,
     /// Only explicit list entries are searchable; synthesized ancestors are structural nodes.
     pub listed: std::sync::Arc<Vec<bool>>,
 }

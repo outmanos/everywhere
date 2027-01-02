@@ -37,7 +37,7 @@ type Moved = (u64, Vec<u8>, Vec<u8>);
 #[derive(Default)]
 struct Snapshot {
     index: Option<Index>,
-    totals: Arc<Vec<u64>>,
+    totals: Arc<everywhere_core::Sizes>,
     /// Worked out when the index is made, so sorting a broad search by name is a sort of numbers.
     /// Entries that came since have no place in it until somebody sorts by name (`Snapshot::names`).
     name_order: RwLock<NameOrder>,
@@ -891,8 +891,7 @@ impl FolderIndex {
         mix: bool,
         hits: &mut Vec<u32>,
     ) -> bool {
-        let (epoch, totals, names) =
-            (Self::epoch(snapshot), Some(&snapshot.totals[..]), snapshot.names(index));
+        let (epoch, totals, names) = (Self::epoch(snapshot), Some(&*snapshot.totals), snapshot.names(index));
         let mut orders = self.orders.lock().unwrap_or_else(|e| e.into_inner());
         if snapshot.version < orders.version {
             // Changes were made to a copy meanwhile, and the orderings are the copy's: one for this list alone.
@@ -910,6 +909,17 @@ impl FolderIndex {
         }
         orders.version = snapshot.version;
         orders.order(index, key, descending, epoch, hits, totals, mix, Some(&names))
+    }
+
+    /// Lets go of the orders nobody sorted by for `unused`, but for the fast sorts, and of those of properties that are out
+    /// of date: the next sort makes them anew.
+    fn let_orders_go(&self, unused: Duration) {
+        let fast = self.fast_sorts.read().unwrap_or_else(|e| e.into_inner()).clone();
+        self.orders.lock().unwrap_or_else(|e| e.into_inner()).let_go(unused, |key| fast.contains(&key));
+        let version = self.current.read().unwrap_or_else(|e| e.into_inner()).version;
+        let generation = self.props_generation.load(Ordering::Acquire);
+        let mut orders = self.prop_orders.lock().unwrap_or_else(|e| e.into_inner());
+        orders.retain(|_, order| (order.0, order.1) == (generation, version));
     }
 
     /// Builds the fast sorts' orderings for the current snapshot when they are not ready; true when any was built.
@@ -2108,7 +2118,7 @@ impl FolderIndex {
         let current = Arc::clone(&self.current.read().unwrap_or_else(|error| error.into_inner()));
         let mut next = Snapshot {
             index: current.index.clone(),
-            totals: Arc::new(current.totals.to_vec()),
+            totals: Arc::new((*current.totals).clone()),
             name_order: RwLock::new(current.name_order.read().unwrap_or_else(|e| e.into_inner()).clone()),
             version: current.version,
             scan: current.scan,
@@ -2159,7 +2169,8 @@ impl FolderIndex {
         } else {
             removed.extend(next.removed_with(&folders));
             let totals = next.folder_totals();
-            let differs = |&id: &u32| next.is_dir(id) && snapshot.totals[id as usize] != totals[id as usize];
+            let differs =
+                |&id: &u32| next.is_dir(id) && snapshot.totals.at(id as usize) != totals.at(id as usize);
             modified.extend((0..before).filter(differs));
             snapshot.totals = Arc::new(totals);
         }
@@ -2820,7 +2831,7 @@ impl Session {
                     .then(|| LocalReader::for_list(&list.index, self.limits).unless(&self.stop).props_now(id))
                     .flatten(),
                 path: wire_path(&list.index, id),
-                size: list.totals[id as usize],
+                size: list.totals.at(id as usize),
                 mtime: list.index.mtime(id),
                 created: list.index.created(id),
                 accessed: list.index.accessed(id),
@@ -2907,7 +2918,7 @@ impl Session {
         ids.sort_unstable();
         ids.dedup();
         // All of them go out of the list, and those the search finds now come in at their places.
-        let totals: &[u64] = &snapshot.totals;
+        let totals: &everywhere_core::Sizes = &snapshot.totals;
         let descending = key.flags & DESCENDING != 0;
         let run = |id: u32| {
             let (count, last) = runs.get(&id).copied().unwrap_or_default();
@@ -4114,6 +4125,15 @@ pub(crate) fn run(mode: &str, mut args: impl Iterator<Item = std::ffi::OsString>
             loop {
                 state.prepare_fast_sorts();
                 std::thread::sleep(Duration::from_secs(2));
+            }
+        });
+    }
+    {
+        let state = Arc::clone(&state);
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(60));
+                state.let_orders_go(Duration::from_secs(300));
             }
         });
     }
@@ -6099,6 +6119,20 @@ f: network
             hits_before + 1,
             "the sort used the ordering kept ready"
         );
+        let index = Arc::clone(&state.current.read().unwrap());
+        let epoch = FolderIndex::epoch(&index);
+        let ready = |key| state.orders.lock().unwrap().ready(key, epoch);
+        let names = index.names(index.index.as_ref().unwrap());
+        state.orders.lock().unwrap().prepare(
+            index.index.as_ref().unwrap(),
+            SortKey::Created,
+            epoch,
+            Some(&*names),
+        );
+        state.let_orders_go(Duration::from_secs(60));
+        assert!(ready(SortKey::Created) && ready(SortKey::Size), "an order used a moment ago stays");
+        state.let_orders_go(Duration::ZERO);
+        assert!(!ready(SortKey::Created) && ready(SortKey::Size), "then only the fast sorts do");
         std::fs::remove_dir_all(base).unwrap();
     }
 

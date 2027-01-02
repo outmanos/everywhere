@@ -67,7 +67,7 @@ pub(super) struct Held {
     pub(super) ordered: usize,
     /// The `batches` count and the folder sizes the list was made with, for `Request::Update`.
     pub(super) version: u64,
-    pub(super) totals: Arc<Vec<u64>>,
+    pub(super) totals: Arc<everywhere_core::Sizes>,
     /// What the caller could see then.
     pub(super) visible: Arc<Visibility>,
     /// What they had opened then.
@@ -607,7 +607,7 @@ impl State {
             .map(|(id, path)| Row {
                 props: None,
                 path,
-                size: list.totals[id as usize],
+                size: list.totals.at(id as usize),
                 mtime: index.mtime(id),
                 created: index.created(id),
                 accessed: index.accessed(id),

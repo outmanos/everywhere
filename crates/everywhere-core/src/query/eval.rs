@@ -114,6 +114,12 @@ pub(crate) struct Derived {
 }
 
 impl Derived {
+    pub(crate) fn heap_bytes(&self) -> usize {
+        let paths = [&self.folded_paths, &self.exact_paths].into_iter().filter_map(OnceLock::get);
+        paths.map(PathTable::bytes).sum::<usize>()
+            + self.metadata_files.get().map_or(0, |files| files.capacity() * 9)
+    }
+
     pub(crate) fn metadata_files(&self, idx: &Index) -> &std::collections::HashMap<u32, u32> {
         self.metadata_files.get_or_init(|| {
             let name = crate::props::metadata::FILE_NAME.as_bytes();
@@ -201,7 +207,7 @@ pub(super) struct Context<'a> {
     /// Where hashes and file text come from, when the search may read file contents.
     pub(super) content: Option<&'a dyn ContentSource>,
     /// Folders count the files below them in `size:`.
-    pub(super) totals: Option<&'a [u64]>,
+    pub(super) totals: Option<&'a crate::Sizes>,
     pub(super) runs: Option<&'a Runs>,
     pub(super) domain: Option<&'a [bool]>,
     /// How `to-string:` writes dates, and the offset it writes them in when it does so itself.
@@ -222,7 +228,7 @@ impl<'a> Context<'a> {
         props: Option<&'a dyn PropSource>,
         caller: Option<&'a (u32, Vec<u32>)>,
         content: Option<&'a dyn ContentSource>,
-        totals: Option<&'a [u64]>,
+        totals: Option<&'a crate::Sizes>,
         runs: Option<&'a Runs>,
         domain: Option<&'a [bool]>,
     ) -> Self {

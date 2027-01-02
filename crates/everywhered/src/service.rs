@@ -113,7 +113,7 @@ fn keep_running(name: &str, mut work: impl FnMut()) {
 }
 
 /// Folder totals and the `batches` count they were made at.
-type Totals = (u64, Arc<Vec<u64>>);
+type Totals = (u64, Arc<everywhere_core::Sizes>);
 
 /// The time now as a Windows FILETIME.
 fn now_filetime() -> i64 {
@@ -426,7 +426,7 @@ impl State {
 
     /// For each entry its size, or for a folder the total of the files below it, counting only what
     /// this caller can see. Reused until the index changes.
-    fn totals_for(&self, caller: &Caller, index: &Index, now: u64) -> Arc<Vec<u64>> {
+    fn totals_for(&self, caller: &Caller, index: &Index, now: u64) -> Arc<everywhere_core::Sizes> {
         if let Some((made, t)) = lock(&self.totals).get(caller)
             && *made == now
         {
@@ -882,6 +882,7 @@ pub fn run() -> io::Result<()> {
                     .then_some((m.mount_point, seconds, Instant::now()))
             })
             .collect();
+        let mut orders_looked = Instant::now();
         loop {
             if matches!(
                 rescan_rx.recv_timeout(Duration::from_secs(1)),
@@ -890,6 +891,10 @@ pub fn run() -> io::Result<()> {
                 break;
             }
             while rescan_rx.try_recv().is_ok() {} // one rescan answers all requests so far
+            if orders_looked.elapsed() >= Duration::from_secs(60) {
+                orders_looked = Instant::now();
+                lock(&worker.sort_orders).let_go(Duration::from_secs(300), |_| false);
+            }
             // Mounts made or taken away since: the mount table is read again every few seconds. A new mount is
             // read by walking it, but for FAT and exFAT (the other raw devices and the watches were set up as
             // root, before the privileges were dropped), and it is not followed live: it is read again when something was

@@ -29,9 +29,10 @@ impl Conn {
 
     /// The memory its file list takes.
     pub(super) fn bytes(&self) -> usize {
-        self.list.as_ref().map_or(0, |list| {
-            list.index.heap_bytes() + list.listed.len() + std::mem::size_of_val(&list.totals[..])
-        }) + self.building.as_ref().map_or(0, |(_, text)| text.capacity())
+        self.list
+            .as_ref()
+            .map_or(0, |list| list.index.heap_bytes() + list.listed.len() + list.totals.heap_bytes())
+            + self.building.as_ref().map_or(0, |(_, text)| text.capacity())
     }
 }
 

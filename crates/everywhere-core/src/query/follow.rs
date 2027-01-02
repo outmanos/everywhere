@@ -85,7 +85,7 @@ impl Index {
             props,
             opts.caller.as_ref(),
             content,
-            opts.folder_totals.as_deref().map(Vec::as_slice),
+            opts.folder_totals.as_deref(),
             opts.runs.as_deref(),
             opts.domain.as_deref().map(Vec::as_slice),
         );
@@ -148,7 +148,7 @@ pub struct Followed(Node);
 #[derive(Clone, Copy, Debug)]
 pub struct Beside<'a> {
     /// The sizes of the folders.
-    pub totals: &'a [u64],
+    pub totals: &'a crate::Sizes,
     /// What the caller may see; all of it without.
     pub visible: Option<&'a crate::Visibility>,
     pub runs: &'a Runs,
@@ -225,7 +225,7 @@ pub(super) fn holds(
         Leaf::Folder(want) => idx.is_dir(id) == *want,
         Leaf::Size(cmp) => {
             kept(SortKey::Size)?;
-            cmp.holds(i128::from(beside.and_then(|(b, _)| b.totals.get(id as usize).copied()).unwrap_or(0)))
+            cmp.holds(i128::from(beside.and_then(|(b, _)| b.totals.get(id as usize)).unwrap_or(0)))
         }
         Leaf::Time(field, cmp) => {
             kept(field.key())?;

@@ -80,7 +80,7 @@ pub struct QueryOptions {
     pub visible: Option<std::sync::Arc<crate::Visibility>>,
     /// A folder's size for `size:` is the total of the files below it, as `Index::folder_totals` gives
     /// (for a caller, `folder_totals_for`). `None`: folders have no size.
-    pub folder_totals: Option<std::sync::Arc<Vec<u64>>>,
+    pub folder_totals: Option<std::sync::Arc<crate::Sizes>>,
     /// For `run-count:` and `date-run:`: what this caller opened from the program, by entry. `None`: nothing.
     pub runs: Option<std::sync::Arc<Runs>>,
     /// The full path of the file list being searched, if one is: for `filelist-filename:` and `filelist-full-path:`.

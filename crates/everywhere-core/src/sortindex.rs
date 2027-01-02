@@ -6,6 +6,7 @@ use rayon::prelude::*;
 use std::cmp::Ordering;
 use std::io;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 const KEYS: [SortKey; 8] = [
     SortKey::Size,
@@ -32,6 +33,8 @@ struct Entry {
     /// The index changed at all since then, a removal included.
     behind: bool,
     used: u64,
+    /// When a search was last put in order by it.
+    last: Instant,
     dirty: bool,
     stamp: Option<(u64, u128)>,
 }
@@ -75,7 +78,7 @@ impl MetadataOrders {
         descending: bool,
         epoch: u64,
         hits: &mut Vec<u32>,
-        totals: Option<&[u64]>,
+        totals: Option<&crate::Sizes>,
         mix: bool,
         names: Option<&NameOrder>,
     ) -> bool {
@@ -100,7 +103,7 @@ impl MetadataOrders {
         } else {
             let at = self.ensure(index, key, epoch, names);
             let entry = &mut self.entries[at];
-            entry.used = self.clock;
+            (entry.used, entry.last) = (self.clock, Instant::now());
             pick(&entry.ids, &kinds(index, index.len(), hits), descending, !apart)
         };
         if apart {
@@ -172,6 +175,7 @@ impl MetadataOrders {
             covers: index.len(),
             behind: false,
             used: self.clock,
+            last: Instant::now(),
             dirty: true,
             stamp: None,
         });
@@ -187,6 +191,12 @@ impl MetadataOrders {
         }
         self.ensure(index, key, epoch, names);
         true
+    }
+
+    /// Lets go of the orderings no search was put in order by for `unused`, but for those `keep` names: each takes four
+    /// bytes an entry, and is made again in less than a second.
+    pub fn let_go(&mut self, unused: Duration, keep: impl Fn(SortKey) -> bool) {
+        self.entries.retain(|entry| keep(entry.key) || entry.last.elapsed() < unused);
     }
 
     /// Keeps only the orderings `keep` names.
@@ -331,6 +341,7 @@ impl MetadataOrders {
                 covers: index.len(),
                 behind: false,
                 used: self.clock,
+                last: Instant::now(),
                 dirty: false,
                 stamp: Some((size, modified)),
             });

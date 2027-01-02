@@ -10,6 +10,7 @@ pub mod acl;
 pub mod btrfs;
 mod children;
 mod collation;
+mod columns;
 pub mod content;
 pub mod exclude;
 pub mod exfat;
@@ -44,6 +45,7 @@ pub mod xfs;
 mod xfslog;
 mod zone;
 
+pub use columns::Sizes;
 pub use index::{
     ApplyStats, Change, FLAG_DELETED, FLAG_DIR, FLAG_IMPLIED, FLAG_SYMLINK, Index, IndexBuilder,
     LONGEST_PATH, ListRights, NO_PARENT, Perm, PushError, Stamps, Visibility, attr, omit,

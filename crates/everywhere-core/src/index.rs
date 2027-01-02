@@ -9,6 +9,7 @@ use std::ops::Range;
 
 use rayon::prelude::*;
 
+use crate::columns::{Dates, Names, Paged, Sizes};
 use crate::mounts::{Away, Reach};
 
 /// Parent value of an entry that has no parent (an indexed root).
@@ -181,36 +182,29 @@ const NETWORK_HOST_MARK: char = '\u{1}';
 
 #[derive(Debug, Default)]
 pub struct Index {
-    pub(crate) names: Vec<u8>,
-    /// `names` with ASCII letters lowercased; same offsets. Not persisted.
-    pub(crate) names_folded: Vec<u8>,
-    /// Start of each name in `names_folded`, when folding changed any name's length;
-    /// otherwise the folded names sit at the same offsets as `name_off`. Not persisted.
-    pub(crate) fold_off: Option<Vec<u32>>,
-    /// Start of each name in `names`; one extra entry at the end.
-    pub(crate) name_off: Vec<u32>,
+    pub(crate) names: Names,
     pub(crate) parent: Vec<u32>,
     /// What the long paths of folders take together (`LONG_PATHS`), those removed since the last rescan included.
     pub(crate) long_paths: usize,
-    pub(crate) size: Vec<u64>,
+    pub(crate) size: Sizes,
     /// Last write time as a Windows FILETIME (100 ns ticks since 1601-01-01 UTC).
-    pub(crate) mtime: Vec<i64>,
-    pub(crate) created: Vec<i64>,
-    pub(crate) accessed: Vec<i64>,
-    pub(crate) changed: Vec<i64>,
+    pub(crate) mtime: Dates,
+    pub(crate) created: Dates,
+    pub(crate) accessed: Dates,
+    pub(crate) changed: Dates,
     /// Stored Windows attributes; 0 where the source has none.
-    pub(crate) attrs: Vec<u32>,
+    pub(crate) attrs: Paged<u32>,
     /// Seconds since 1970 of the last change this index saw; 0 when none.
-    pub(crate) recent: Vec<u32>,
+    pub(crate) recent: Paged<u32>,
     /// The fields left out (`omit`): `created`, `accessed` or `attrs` is then empty.
     pub(crate) omitted: u8,
     pub(crate) flags: Vec<u8>,
     /// Index into `perms` for each entry.
-    pub(crate) perm: Vec<u16>,
+    pub(crate) perm: Paged<u16>,
     /// The distinct owner and permission combinations in use.
     pub(crate) perms: Vec<Perm>,
     /// Index into `acls` for each entry; 0 when no access control list was read for it.
-    pub(crate) acl: Vec<u32>,
+    pub(crate) acl: Paged<u32>,
     /// The distinct access control lists, as the bytes of `system.posix_acl_access`; a value `n` in
     /// `acl` means `acls[n - 1]`.
     pub(crate) acls: Vec<Vec<u8>>,
@@ -239,9 +233,6 @@ impl Clone for Index {
     fn clone(&self) -> Self {
         Self {
             names: self.names.clone(),
-            names_folded: self.names_folded.clone(),
-            fold_off: self.fold_off.clone(),
-            name_off: self.name_off.clone(),
             parent: self.parent.clone(),
             size: self.size.clone(),
             mtime: self.mtime.clone(),
@@ -363,7 +354,7 @@ impl Index {
     pub fn joined(self, other: &Index) -> Result<Index, Box<Index>> {
         // What `push_full_acl` can refuse of entries that are in an index already.
         if self.len() + other.len() >= u32::MAX as usize - 1
-            || self.names.len() + other.names.len() > u32::MAX as usize
+            || self.names.bytes() + other.names.bytes() > u32::MAX as usize
         {
             return Err(Box::new(self));
         }
@@ -441,14 +432,14 @@ impl Index {
 
     /// For each entry, its size, or for a folder the total size of all the files anywhere below it.
     /// Hard links are counted each time and symbolic links by their own size. Removed entries count for nothing.
-    pub fn folder_totals(&self) -> Vec<u64> {
+    pub fn folder_totals(&self) -> Sizes {
         self.folder_totals_for(None)
     }
 
     /// Like `folder_totals`, counting only what the caller `seen` was built for can see, so a total
     /// says nothing about files that caller may not know exist.
-    pub fn folder_totals_for(&self, seen: Option<&Visibility>) -> Vec<u64> {
-        let mut totals = vec![0u64; self.len()];
+    pub fn folder_totals_for(&self, seen: Option<&Visibility>) -> Sizes {
+        let mut totals = Sizes::zeros(self.len());
         // A parent always has a smaller number than its child, so going backwards adds each folder
         // to its parent after everything below it has been added to it.
         for id in (0..self.len()).rev() {
@@ -457,12 +448,12 @@ impl Index {
             }
             if self.flags[id] & FLAG_DIR == 0 {
                 // With file sizes left out the totals are not kept: reading every file from the disk is not quick.
-                totals[id] = self.size.get(id).copied().unwrap_or(0);
+                totals.set(id, self.size.get(id).unwrap_or(0));
             }
             let parent = self.parent[id];
             if parent != NO_PARENT {
                 let p = parent as usize;
-                totals[p] = totals[p].saturating_add(totals[id]);
+                totals.set(p, totals.at(p).saturating_add(totals.at(id)));
             }
         }
         totals
@@ -471,14 +462,9 @@ impl Index {
     /// Makes `totals`, which `folder_totals_for` gave for an earlier state of this index, what it gives now, when
     /// `changed` has every entry modified or removed since (added ones are found by their number) and no folder was
     /// removed. Returns the folders above those entries.
-    pub fn follow_totals(
-        &self,
-        totals: &mut Vec<u64>,
-        seen: Option<&Visibility>,
-        changed: &[u32],
-    ) -> Vec<u32> {
+    pub fn follow_totals(&self, totals: &mut Sizes, seen: Option<&Visibility>, changed: &[u32]) -> Vec<u32> {
         let had = totals.len();
-        totals.resize(self.len(), 0);
+        totals.resize(self.len());
         let mut above = std::collections::BTreeSet::new();
         for id in
             changed.iter().copied().filter(|&id| (id as usize) < had).chain(had as u32..self.len() as u32)
@@ -488,15 +474,16 @@ impl Index {
                 continue;
             }
             let counts = self.flags[i] & FLAG_DELETED == 0 && seen.is_none_or(|v| self.is_visible(v, id));
-            let now = if counts { self.size.get(i).copied().unwrap_or(0) } else { 0 };
-            let before = std::mem::replace(&mut totals[i], now);
+            let now = if counts { self.size.get(i).unwrap_or(0) } else { 0 };
+            let before = totals.at(i);
             if before == now {
                 continue;
             }
+            totals.set(i, now);
             let mut parent = self.parent[i];
             while parent != NO_PARENT {
-                let total = &mut totals[parent as usize];
-                *total = total.wrapping_sub(before).wrapping_add(now);
+                let p = parent as usize;
+                totals.set(p, totals.at(p).wrapping_sub(before).wrapping_add(now));
                 above.insert(parent);
                 parent = self.parent[parent as usize];
             }
@@ -505,8 +492,7 @@ impl Index {
     }
 
     pub fn name(&self, id: u32) -> &[u8] {
-        let i = id as usize;
-        &self.names[self.name_off[i] as usize..self.name_off[i + 1] as usize - 1]
+        self.names.get(id as usize)
     }
 
     pub fn parent(&self, id: u32) -> Option<u32> {
@@ -516,7 +502,7 @@ impl Index {
 
     pub fn size(&self, id: u32) -> u64 {
         match self.size.get(id as usize) {
-            Some(&size) => size,
+            Some(size) => size,
             // Left out (`omit::SIZE`): the disk's, for a file.
             None if self.flags[id as usize] & FLAG_DIR == 0 => self.disk_size_and_mtime(id).0,
             None => 0,
@@ -525,7 +511,7 @@ impl Index {
 
     pub fn mtime(&self, id: u32) -> i64 {
         match self.mtime.get(id as usize) {
-            Some(&mtime) => mtime,
+            Some(mtime) => mtime,
             None => self.disk_size_and_mtime(id).1,
         }
     }
@@ -534,7 +520,7 @@ impl Index {
     /// modified back after it changed the file (`cp -p`, `rsync`, editors of tags); nobody can set the date changed. It is 0
     /// where the file system has none.
     pub fn content_date(&self, id: u32) -> i64 {
-        match self.changed[id as usize] {
+        match self.changed.at(id as usize) {
             0 => self.mtime(id),
             changed => changed,
         }
@@ -543,7 +529,7 @@ impl Index {
     /// The stored size and date modified, 0 when left out (copying an index must not read every file from the disk).
     pub fn stored_size_mtime(&self, id: u32) -> (u64, i64) {
         let i = id as usize;
-        (self.size.get(i).copied().unwrap_or(0), self.mtime.get(i).copied().unwrap_or(0))
+        (self.size.get(i).unwrap_or(0), self.mtime.get(i).unwrap_or(0))
     }
 
     /// Size and date modified as the disk has them now (0 when it cannot be read).
@@ -576,16 +562,16 @@ impl Index {
     }
 
     /// The size a result shows: a file's own, a folder's from `totals` (see `folder_totals`).
-    pub fn shown_size(&self, id: u32, totals: Option<&[u64]>) -> u64 {
+    pub fn shown_size(&self, id: u32, totals: Option<&Sizes>) -> u64 {
         match totals {
             // The totals hold the files' sizes too, unless sizes are left out.
-            Some(totals) if self.is_dir(id) || self.omitted & omit::SIZE == 0 => totals[id as usize],
+            Some(totals) if self.is_dir(id) || self.omitted & omit::SIZE == 0 => totals.at(id as usize),
             _ => self.size(id),
         }
     }
 
     /// Size (as `shown_size`), date modified, created and accessed, looking at the disk once at the most.
-    pub fn shown_values(&self, id: u32, totals: Option<&[u64]>) -> (u64, i64, i64, i64) {
+    pub fn shown_values(&self, id: u32, totals: Option<&Sizes>) -> (u64, i64, i64, i64) {
         if self.omitted & (omit::SIZE | omit::MODIFIED | omit::CREATED | omit::ACCESSED) == 0 {
             return (self.shown_size(id, totals), self.mtime(id), self.created(id), self.accessed(id));
         }
@@ -599,9 +585,9 @@ impl Index {
             } else {
                 size
             },
-            self.mtime.get(i).copied().unwrap_or(mtime),
-            self.created.get(i).copied().unwrap_or(stamps.created),
-            self.accessed.get(i).copied().unwrap_or(stamps.accessed),
+            self.mtime.get(i).unwrap_or(mtime),
+            self.created.get(i).unwrap_or(stamps.created),
+            self.accessed.get(i).unwrap_or(stamps.accessed),
         )
     }
 
@@ -617,7 +603,7 @@ impl Index {
         if self.omitted & omit::CREATED != 0 {
             self.disk_stamps(id).created
         } else {
-            self.created[id as usize]
+            self.created.at(id as usize)
         }
     }
 
@@ -625,7 +611,7 @@ impl Index {
         if self.omitted & omit::ACCESSED != 0 {
             self.disk_stamps(id).accessed
         } else {
-            self.accessed[id as usize]
+            self.accessed.at(id as usize)
         }
     }
 
@@ -639,19 +625,19 @@ impl Index {
     pub fn omit(&mut self, fields: u8) -> bool {
         let fields = fields & omit::ALL;
         if fields & omit::CREATED != 0 {
-            self.created = Vec::new();
+            self.created = Dates::default();
         }
         if fields & omit::ACCESSED != 0 {
-            self.accessed = Vec::new();
+            self.accessed = Dates::default();
         }
         if fields & omit::ATTRIBUTES != 0 {
-            self.attrs = Vec::new();
+            self.attrs = Paged::default();
         }
         if fields & omit::SIZE != 0 {
-            self.size = Vec::new();
+            self.size = Sizes::default();
         }
         if fields & omit::MODIFIED != 0 {
-            self.mtime = Vec::new();
+            self.mtime = Dates::default();
         }
         let stale = self.omitted & !fields != 0;
         self.omitted |= fields;
@@ -664,18 +650,18 @@ impl Index {
     }
 
     pub fn changed(&self, id: u32) -> i64 {
-        self.changed[id as usize]
+        self.changed.at(id as usize)
     }
 
     /// The stored times and attributes; a field left out is 0 (copies of the index leave it out too).
     pub fn stamps(&self, id: u32) -> Stamps {
         let i = id as usize;
         Stamps {
-            created: self.created.get(i).copied().unwrap_or(0),
-            accessed: self.accessed.get(i).copied().unwrap_or(0),
-            changed: self.changed[i],
-            attrs: self.attrs.get(i).copied().unwrap_or(0),
-            recent: self.recent[i],
+            created: self.created.get(i).unwrap_or(0),
+            accessed: self.accessed.get(i).unwrap_or(0),
+            changed: self.changed.at(i),
+            attrs: self.attrs.get(i).unwrap_or(0),
+            recent: self.recent.at(i),
         }
     }
 
@@ -685,19 +671,12 @@ impl Index {
         let dates = if created { &self.created } else { &self.changed };
         // Nearly always one or a few, and then comparing is much quicker than looking up.
         let few: Vec<i64> = moments.iter().copied().take(9).collect();
-        let has = |date: &i64| if few.len() < 9 { few.contains(date) } else { moments.contains(date) };
-        dates
-            .par_iter()
-            .with_min_len(1 << 16)
-            .enumerate()
-            .filter(|(_, date)| has(date))
-            .map(|(i, _)| i as u32)
-            .collect()
+        dates.those(|date| if few.len() < 9 { few.contains(&date) } else { moments.contains(&date) })
     }
 
     /// When the index last added or changed an entry, as a FILETIME; 0 if it has not.
     pub fn recently_changed(&self, id: u32) -> i64 {
-        match self.recent[id as usize] {
+        match self.recent.at(id as usize) {
             0 => 0,
             secs => crate::source::unix_to_filetime(i64::from(secs), 0),
         }
@@ -705,7 +684,7 @@ impl Index {
 
     /// Forgets when every entry last changed ("Index recent changes" turned off).
     pub fn clear_recent(&mut self) {
-        self.recent.iter_mut().for_each(|secs| *secs = 0);
+        self.recent = std::iter::repeat_n(0, self.len()).collect();
     }
 
     /// What `changes` are about has the time in `old`, which saw them come, not the one at which they were applied here.
@@ -713,7 +692,7 @@ impl Index {
         let paths: Vec<&[u8]> = changes.iter().map(Change::path).collect();
         for (here, there) in self.find_paths(&paths).into_iter().zip(old.find_paths(&paths)) {
             if let (Some(here), Some(there)) = (here, there) {
-                self.recent[here as usize] = old.recent[there as usize];
+                self.recent.set(here as usize, old.recent.at(there as usize));
             }
         }
     }
@@ -721,13 +700,14 @@ impl Index {
     /// Takes over from `old` the time each entry was last changed, matching entries by path. For an
     /// index freshly read from disk, which knows nothing of what changed while the service ran.
     pub fn with_recent_from(mut self, old: &Index) -> Index {
-        let known: Vec<u32> =
-            (0..old.len() as u32).filter(|&id| old.recent[id as usize] != 0 && !old.is_deleted(id)).collect();
+        let known: Vec<u32> = (0..old.len() as u32)
+            .filter(|&id| old.recent.at(id as usize) != 0 && !old.is_deleted(id))
+            .collect();
         let paths: Vec<Vec<u8>> = known.iter().map(|&id| old.lookup_path(id)).collect();
         let refs: Vec<&[u8]> = paths.iter().map(Vec::as_slice).collect();
         for (id, found) in known.iter().zip(self.find_paths(&refs)) {
             if let Some(new) = found {
-                self.recent[new as usize] = old.recent[*id as usize];
+                self.recent.set(new as usize, old.recent.at(*id as usize));
             }
         }
         self
@@ -741,7 +721,7 @@ impl Index {
             // Only Windows has them on the disk; elsewhere the name, kind and mode say them.
             if cfg!(windows) { self.disk_stamps(id).attrs } else { 0 }
         } else {
-            self.attrs[id as usize]
+            self.attrs.at(id as usize)
         };
         if stored != 0 {
             return stored;
@@ -776,14 +756,14 @@ impl Index {
     }
 
     pub fn perm(&self, id: u32) -> Perm {
-        self.perms[self.perm[id as usize] as usize]
+        self.perms[usize::from(self.perm.at(id as usize))]
     }
 
     /// The access control list read for an entry, if any: a directory's decides whether it can be
     /// entered (`visible_to`), a file's whether its properties and contents may be used (`can_read`;
     /// for the bytes, the service's reader checks the file itself).
     pub fn acl(&self, id: u32) -> Option<&[u8]> {
-        let slot = self.acl[id as usize];
+        let slot = self.acl.at(id as usize);
         (slot != 0).then(|| self.acls[slot as usize - 1].as_slice())
     }
 
@@ -823,9 +803,9 @@ impl Index {
         if self.flags[id] & FLAG_DIR == 0 {
             return false;
         }
-        let allowed = lets_in[self.perm[id] as usize];
+        let allowed = lets_in[usize::from(self.perm.at(id))];
         let Some(acl) = self.acl(id as u32) else { return allowed };
-        let perm = self.perms[self.perm[id] as usize];
+        let perm = self.perms[usize::from(self.perm.at(id))];
         crate::acl::allows(acl, (perm.uid, perm.gid), uid, gids, crate::acl::LIST_AND_ENTER)
             .unwrap_or(allowed)
     }
@@ -982,7 +962,7 @@ impl Index {
                 // No list (or none this file system can store): the mode bits decide.
                 _ => 0,
             };
-            self.acl[id as usize] = slot;
+            self.acl.set(id as usize, slot);
         }
     }
 
@@ -1115,10 +1095,8 @@ impl Index {
                     if let Some(id) = known.get(path)
                         && b.idx.flags[id as usize] & FLAG_DIR != 0
                     {
-                        if let Some(slot) = b.idx.mtime.get_mut(id as usize) {
-                            *slot = *mtime;
-                        }
-                        let recent = b.idx.recent[id as usize];
+                        b.idx.mtime.set(id as usize, *mtime);
+                        let recent = b.idx.recent.at(id as usize);
                         b.set_stamps(id, Stamps { recent, ..*stamps });
                         stats.updated += 1;
                     }
@@ -1127,14 +1105,11 @@ impl Index {
                     if let Some(id) = known.get(path) {
                         let i = id as usize;
                         if (b.idx.flags[i] ^ flags) & FLAG_DIR == 0 {
-                            if let Some(slot) = b.idx.size.get_mut(i) {
-                                *slot = *size;
-                            }
-                            if let Some(slot) = b.idx.mtime.get_mut(i) {
-                                *slot = *mtime;
-                            }
+                            b.idx.size.set(i, *size);
+                            b.idx.mtime.set(i, *mtime);
                             b.idx.flags[i] = *flags;
-                            b.idx.perm[i] = b.intern(*perm);
+                            let perm = b.intern(*perm);
+                            b.idx.perm.set(i, perm);
                             b.set_stamps(id, Stamps { recent: now, ..*stamps });
                             stats.updated += 1;
                             continue;
@@ -1253,7 +1228,7 @@ impl Index {
 
     /// Rebuilds without removed entries and without those `skip` names (and, being gone, everything below them).
     fn rebuild(&self, skip: &dyn Fn(u32) -> bool) -> (Index, Vec<u32>) {
-        let mut b = IndexBuilder::with_capacity(self.len(), self.names.len());
+        let mut b = IndexBuilder::with_capacity(self.len(), self.names.bytes());
         let mut new_id = vec![NO_PARENT; self.len()];
         for id in 0..self.len() {
             if self.flags[id] & FLAG_DELETED != 0 || skip(id as u32) {
@@ -1268,8 +1243,8 @@ impl Index {
             if let Ok(n) = b.push_full_acl(
                 self.name(id as u32),
                 new_parent,
-                self.size.get(id).copied().unwrap_or(0),
-                self.mtime.get(id).copied().unwrap_or(0),
+                self.size.get(id).unwrap_or(0),
+                self.mtime.get(id).unwrap_or(0),
                 self.flags[id],
                 self.perm(id as u32),
                 self.stamps(id as u32),
@@ -1501,125 +1476,54 @@ impl Index {
 
     /// Heap memory held by the index, in bytes.
     pub fn heap_bytes(&self) -> usize {
-        self.names.capacity()
-            + self.names_folded.capacity()
-            + self.fold_off.as_ref().map_or(0, |o| o.capacity() * 4)
-            + self.name_off.capacity() * 4
-            + self.parent.capacity() * 4
-            + self.size.capacity() * 8
-            + self.mtime.capacity() * 8
-            + (self.created.capacity() + self.accessed.capacity() + self.changed.capacity()) * 8
-            + self.attrs.capacity() * 4
-            + self.recent.capacity() * 4
-            + self.flags.capacity()
-            + self.perm.capacity() * 2
-            + self.perms.capacity() * 12
-            + self.acl.capacity() * 4
-            + self.acls.capacity() * std::mem::size_of::<Vec<u8>>()
-            + self.acls.iter().map(Vec::capacity).sum::<usize>()
-            + self.children.as_ref().map_or(0, |c| c.heap_bytes())
+        self.parts().iter().map(|(_, bytes)| bytes).sum()
+    }
+
+    /// What each part of the index takes in memory.
+    pub fn parts(&self) -> [(&'static str, usize); 14] {
+        let acls = self.acls.capacity() * size_of::<Vec<u8>>();
+        [
+            ("names", self.names.heap_bytes()),
+            ("folders they are in", self.parent.capacity() * 4),
+            ("sizes", self.size.heap_bytes()),
+            ("dates modified", self.mtime.heap_bytes()),
+            ("dates created", self.created.heap_bytes()),
+            ("dates accessed", self.accessed.heap_bytes()),
+            ("dates changed", self.changed.heap_bytes()),
+            ("attributes", self.attrs.heap_bytes()),
+            ("recent changes", self.recent.heap_bytes()),
+            ("flags", self.flags.capacity()),
+            ("permissions", self.perm.heap_bytes() + self.perms.capacity() * 12),
+            (
+                "access lists",
+                self.acl.heap_bytes() + acls + self.acls.iter().map(Vec::capacity).sum::<usize>(),
+            ),
+            ("finding by path", self.children.as_ref().map_or(0, |c| c.heap_bytes())),
+            ("folder paths", self.derived.heap_bytes()),
+        ]
     }
 
     /// The folded form of a name, as matched by case-insensitive searches.
     pub(crate) fn name_folded(&self, id: u32) -> &[u8] {
-        let off = self.fold_off.as_deref().unwrap_or(&self.name_off);
-        let i = id as usize;
-        &self.names_folded[off[i] as usize..off[i + 1] as usize - 1]
+        self.names.folded(id as usize)
     }
 
-    /// Start offsets matching the folded pool.
-    pub(crate) fn folded_offsets(&self) -> &[u32] {
-        self.fold_off.as_deref().unwrap_or(&self.name_off)
-    }
-
-    fn fold_names(&mut self) {
-        self.fold_off = None;
-        if self.names.par_chunks(1 << 20).all(<[u8]>::is_ascii) {
-            // Folding does not change any length, so one pass over the pool does it.
-            let mut folded = self.names.clone();
-            folded.par_chunks_mut(1 << 20).for_each(<[u8]>::make_ascii_lowercase);
-            self.names_folded = folded;
-            return;
-        }
-        let n = self.len();
-        const CHUNK: usize = 16384;
-        // Each chunk folds its names and records where each one ends within the chunk.
-        let parts: Vec<(Vec<u8>, Vec<u32>)> = (0..n)
-            .step_by(CHUNK)
-            .collect::<Vec<_>>()
-            .par_iter()
-            .map(|&i0| {
-                let (mut buf, mut ends) = (Vec::new(), Vec::new());
-                for id in i0..(i0 + CHUNK).min(n) {
-                    crate::fold::fold_into(self.name(id as u32), &mut buf);
-                    buf.push(0);
-                    ends.push(buf.len() as u32);
-                }
-                (buf, ends)
-            })
-            .collect();
-        let total: usize = parts.iter().map(|(b, _)| b.len()).sum();
-        if u32::try_from(total).is_err() {
-            // A folded pool that does not fit 32-bit offsets: fold ASCII only.
-            let mut folded = self.names.clone();
-            folded.par_chunks_mut(1 << 20).for_each(<[u8]>::make_ascii_lowercase);
-            self.names_folded = folded;
-            return;
-        }
-        let mut pool = Vec::with_capacity(total);
-        let mut off = Vec::with_capacity(n + 1);
-        off.push(0u32);
-        for (buf, ends) in &parts {
-            let base = pool.len() as u32;
-            pool.extend_from_slice(buf);
-            off.extend(ends.iter().map(|e| base + e));
-        }
-        self.names_folded = pool;
-        self.fold_off = Some(off);
-    }
-
-    /// Builds the derived data. Must run after the raw arrays are filled.
+    /// Gives back the room the arrays do not need. A little stays: an index that follows changes has every array copied each
+    /// time one is too small.
     pub(crate) fn finish(mut self) -> Self {
-        self.names.shrink_to_fit();
-        self.name_off.shrink_to_fit();
-        self.parent.shrink_to_fit();
-        self.size.shrink_to_fit();
-        self.mtime.shrink_to_fit();
-        self.created.shrink_to_fit();
-        self.accessed.shrink_to_fit();
-        self.changed.shrink_to_fit();
-        self.attrs.shrink_to_fit();
-        self.recent.shrink_to_fit();
-        self.flags.shrink_to_fit();
-        self.perm.shrink_to_fit();
-        self.acl.shrink_to_fit();
-        self.acls.shrink_to_fit();
-        self.fold_names();
-        self
-    }
-
-    /// Like `finish` for an index whose folded names were kept up to date as entries were added, so only the memory needs
-    /// trimming. A little room stays: an index that follows changes has every array copied each time one is too small.
-    fn finish_keeping_folds(mut self) -> Self {
         fn trim<T>(v: &mut Vec<T>) {
             if v.capacity() - v.len() > v.len() / 16 + 4096 {
                 v.shrink_to_fit();
             }
         }
-        trim(&mut self.names);
-        trim(&mut self.name_off);
+        self.names.trim();
         trim(&mut self.parent);
-        trim(&mut self.size);
-        trim(&mut self.mtime);
-        trim(&mut self.created);
-        trim(&mut self.accessed);
-        trim(&mut self.changed);
-        trim(&mut self.attrs);
-        trim(&mut self.recent);
+        self.size.trim();
+        self.mtime.trim();
+        self.created.trim();
+        self.accessed.trim();
+        self.changed.trim();
         trim(&mut self.flags);
-        trim(&mut self.perm);
-        trim(&mut self.acl);
-        trim(&mut self.names_folded);
         self.acls.shrink_to_fit();
         self
     }
@@ -1631,33 +1535,22 @@ impl Index {
                 v.reserve_exact(more + v.len() / 32);
             }
         }
-        room(&mut self.names, name_bytes);
-        room(&mut self.names_folded, name_bytes);
-        if let Some(off) = &mut self.fold_off {
-            room(off, entries);
-        }
-        room(&mut self.name_off, entries);
+        self.names.make_room(entries, name_bytes);
         room(&mut self.parent, entries);
         if self.omitted & omit::SIZE == 0 {
-            room(&mut self.size, entries);
+            self.size.make_room(entries);
         }
         if self.omitted & omit::MODIFIED == 0 {
-            room(&mut self.mtime, entries);
+            self.mtime.make_room(entries);
         }
         if self.omitted & omit::CREATED == 0 {
-            room(&mut self.created, entries);
+            self.created.make_room(entries);
         }
         if self.omitted & omit::ACCESSED == 0 {
-            room(&mut self.accessed, entries);
+            self.accessed.make_room(entries);
         }
-        room(&mut self.changed, entries);
-        if self.omitted & omit::ATTRIBUTES == 0 {
-            room(&mut self.attrs, entries);
-        }
-        room(&mut self.recent, entries);
+        self.changed.make_room(entries);
         room(&mut self.flags, entries);
-        room(&mut self.perm, entries);
-        room(&mut self.acl, entries);
     }
 }
 
@@ -1747,8 +1640,6 @@ impl Known<'_> {
 #[derive(Debug)]
 pub struct IndexBuilder {
     idx: Index,
-    /// The index already has folded names for every entry, and `push_with` keeps them current.
-    keep_folds: bool,
     /// Position of each combination in `idx.perms`.
     perm_ids: HashMap<Perm, u16>,
     /// Position of each access control list in `idx.acls`, 1-based as in `idx.acl`.
@@ -1768,8 +1659,7 @@ impl Default for IndexBuilder {
 impl IndexBuilder {
     pub fn new() -> Self {
         Self {
-            idx: Index { name_off: vec![0], ..Index::default() },
-            keep_folds: false,
+            idx: Index::default(),
             perm_ids: HashMap::new(),
             acl_ids: HashMap::new(),
             lengths: [(NO_PARENT, 0); 2],
@@ -1790,19 +1680,14 @@ impl IndexBuilder {
 
     fn reserve(&mut self, entries: usize, name_bytes: usize) {
         let b = self;
-        b.idx.names.reserve_exact(name_bytes);
-        b.idx.name_off.reserve_exact(entries);
+        b.idx.names.reserve(entries, name_bytes);
         b.idx.parent.reserve_exact(entries);
-        b.idx.size.reserve_exact(entries);
-        b.idx.mtime.reserve_exact(entries);
-        b.idx.created.reserve_exact(entries);
-        b.idx.accessed.reserve_exact(entries);
-        b.idx.changed.reserve_exact(entries);
-        b.idx.attrs.reserve_exact(entries);
-        b.idx.recent.reserve_exact(entries);
+        b.idx.size.reserve(entries);
+        b.idx.mtime.reserve(entries);
+        b.idx.created.reserve(entries);
+        b.idx.accessed.reserve(entries);
+        b.idx.changed.reserve(entries);
         b.idx.flags.reserve_exact(entries);
-        b.idx.perm.reserve_exact(entries);
-        b.idx.acl.reserve_exact(entries);
     }
 
     /// For a walk, which gives each entry its number before it is added: none is refused for the length of its path. Those
@@ -1818,7 +1703,7 @@ impl IndexBuilder {
     pub fn join_copied(parts: &[Index]) -> Result<Index, PushError> {
         let mut all = Self::with_capacity(
             parts.iter().map(Index::len).sum(),
-            parts.iter().map(|part| part.names.len()).sum(),
+            parts.iter().map(|part| part.names.bytes()).sum(),
         );
         parts.iter().try_for_each(|part| all.add_part(part))?;
         Ok(all.build())
@@ -1835,19 +1720,14 @@ impl IndexBuilder {
                 && i.volume_labels.is_empty()
                 && i.reach.is_none()
                 && i.children.is_none()
-                && i.name_off.len() == i.len() + 1
         };
         if !parts.first().is_some_and(plain) {
             return Self::join_copied(&parts);
         }
         let rest = parts.split_off(1);
         let mut all = Self::edit(parts.remove(0));
-        // The folded names are made anew at the end.
-        all.keep_folds = false;
-        all.idx.names_folded = Vec::new();
-        all.idx.fold_off = None;
         all.idx.away = std::sync::Arc::default();
-        all.reserve(rest.iter().map(Index::len).sum(), rest.iter().map(|part| part.names.len()).sum());
+        all.reserve(rest.iter().map(Index::len).sum(), rest.iter().map(|part| part.names.bytes()).sum());
         for part in rest {
             all.add_part(&part)?;
         }
@@ -1883,17 +1763,11 @@ impl IndexBuilder {
         idx.derived = crate::query::Derived::default();
         let perm_ids = idx.perms.iter().enumerate().map(|(i, &p)| (p, i as u16)).collect();
         let acl_ids = idx.acls.iter().enumerate().map(|(i, acl)| (acl.clone(), i as u32 + 1)).collect();
-        // A folded pool that was never built (a default index) is rebuilt at the end instead.
-        let keep_folds =
-            idx.names_folded.len() >= idx.names.len().min(1) && idx.name_off.len() == idx.len() + 1;
-        Self { idx, keep_folds, perm_ids, acl_ids, lengths: [(NO_PARENT, 0); 2], checked: false }
+        Self { idx, perm_ids, acl_ids, lengths: [(NO_PARENT, 0); 2], checked: false }
     }
 
-    /// Room for what `changes` can add, when the index has folded names to keep.
+    /// Room for what `changes` can add.
     fn make_room(&mut self, changes: &[Change]) {
-        if !self.keep_folds {
-            return;
-        }
         let names = changes.iter().map(|c| match c {
             Change::Upsert { path, .. } => {
                 path.len() - path.iter().rposition(|&c| c == b'/').map_or(0, |i| i + 1) + 1
@@ -1922,26 +1796,6 @@ impl IndexBuilder {
         self.idx.perms.push(perm);
         self.perm_ids.insert(perm, id);
         id
-    }
-
-    /// Appends the folded form of a name that is about to be added.
-    fn fold_new_name(&mut self, name: &[u8]) {
-        let idx = &mut self.idx;
-        let before = idx.names_folded.len();
-        crate::fold::fold_into(name, &mut idx.names_folded);
-        idx.names_folded.push(0);
-        let folded_len = idx.names_folded.len() - before;
-        match &mut idx.fold_off {
-            Some(off) => off.push(idx.names_folded.len() as u32),
-            // Same length as the original so far; a name whose folded form is longer or
-            // shorter makes the two pools drift apart, which needs offsets of its own.
-            None if folded_len == name.len() + 1 => {}
-            None => {
-                let mut off = idx.name_off.clone();
-                off.push(idx.names_folded.len() as u32);
-                idx.fold_off = Some(off);
-            }
-        }
     }
 
     /// Adds an entry that everyone may see.
@@ -1976,17 +1830,11 @@ impl IndexBuilder {
     /// Records the extra times and attributes of an entry already added.
     pub fn set_stamps(&mut self, id: u32, s: Stamps) {
         let i = id as usize;
-        self.idx.recent[i] = s.recent;
-        self.idx.changed[i] = s.changed;
-        if let Some(slot) = self.idx.created.get_mut(i) {
-            *slot = s.created;
-        }
-        if let Some(slot) = self.idx.accessed.get_mut(i) {
-            *slot = s.accessed;
-        }
-        if let Some(slot) = self.idx.attrs.get_mut(i) {
-            *slot = s.attrs;
-        }
+        self.idx.recent.set(i, s.recent);
+        self.idx.changed.set(i, s.changed);
+        self.idx.created.set(i, s.created);
+        self.idx.accessed.set(i, s.accessed);
+        self.idx.attrs.set(i, s.attrs);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2040,16 +1888,11 @@ impl IndexBuilder {
             self.idx.long_paths += long;
             self.lengths = [(parent, above), (id as u32, above + name.len() + 1)];
         }
-        let end = self.idx.names.len() + name.len() + 1;
-        let end = u32::try_from(end).map_err(|_| PushError::Full)?;
+        if !self.idx.names.push(name) {
+            return Err(PushError::Full);
+        }
         let perm = self.intern(perm);
         let acl = acl.map_or(0, |acl| self.intern_acl(acl));
-        if self.keep_folds {
-            self.fold_new_name(name);
-        }
-        self.idx.names.extend_from_slice(name);
-        self.idx.names.push(0);
-        self.idx.name_off.push(end);
         self.idx.parent.push(parent);
         let omitted = self.idx.omitted;
         if omitted & omit::SIZE == 0 {
@@ -2114,7 +1957,7 @@ impl IndexBuilder {
             name,
             NO_PARENT,
             0,
-            src.mtime.get(root).copied().unwrap_or(0),
+            src.mtime.get(root).unwrap_or(0),
             FLAG_DIR,
             src.perm(src_root),
             src.stamps(src_root),
@@ -2138,8 +1981,8 @@ impl IndexBuilder {
                 let added = self.push_full_acl(
                     src.name(id as u32),
                     new_parent,
-                    src.size.get(id).copied().unwrap_or(0),
-                    src.mtime[id],
+                    src.size.get(id).unwrap_or(0),
+                    src.mtime.at(id),
                     src.flags[id],
                     src.perm(id as u32),
                     src.stamps(id as u32),
@@ -2160,7 +2003,7 @@ impl IndexBuilder {
     pub fn append(&mut self, src: &Index) -> Result<(), PushError> {
         self.idx.omit(src.omitted);
         let base = self.idx.parent.len() as u32;
-        self.idx.make_room(src.len(), src.names.len());
+        self.idx.make_room(src.len(), src.names.bytes());
         self.idx.long_paths += src.long_paths;
         let checked = std::mem::replace(&mut self.checked, true);
         for id in 0..src.len() {
@@ -2221,7 +2064,7 @@ impl IndexBuilder {
     }
 
     pub fn build(self) -> Index {
-        if self.keep_folds { self.idx.finish_keeping_folds() } else { self.idx.finish() }
+        self.idx.finish()
     }
 }
 
@@ -2250,7 +2093,7 @@ mod tests {
             (IndexBuilder::join(parts()).unwrap(), IndexBuilder::join_copied(&parts()).unwrap());
         assert_eq!(joined.len(), 9);
         assert_eq!(bytes(&joined), bytes(&copied));
-        assert_eq!((&joined.names_folded, &joined.fold_off), (&copied.names_folded, &copied.fold_off));
+        assert!(joined.names == copied.names);
         assert_eq!(IndexBuilder::join(Vec::new()).unwrap().len(), 0);
         // One that left something out is copied, so that nothing is missing for the others.
         let mut first = parts();
@@ -2310,7 +2153,7 @@ mod tests {
             let (a, was) = plain.apply_noting_recent(&changes, false);
             let (b, is) = kept.apply_noting_recent(&changes, false);
             assert_eq!(was, is, "round {round}");
-            assert_eq!((&a.names, &a.names_folded, &a.parent), (&b.names, &b.names_folded, &b.parent));
+            assert_eq!((&a.names, &a.parent), (&b.names, &b.parent));
             assert_eq!((&a.flags, &a.size, &a.perm), (&b.flags, &b.size, &b.perm), "round {round}");
             // What is counted as removed is what is gone, and nothing is left below a removed folder.
             assert!((0..a.len()).all(|i| a.parent[i] == NO_PARENT
@@ -3092,22 +2935,28 @@ mod tests {
         b.push_with(b"g", group, 10_000, 0, 0, dir(0o644)).unwrap();
         let idx = b.build();
         let all = idx.folder_totals();
-        assert_eq!((all[root as usize], all[open as usize], all[sub as usize]), (11_110, 110, 100));
-        assert_eq!((all[private as usize], all[group as usize], all[a as usize]), (1000, 10_000, 10));
+        assert_eq!((all.at(root as usize), all.at(open as usize), all.at(sub as usize)), (11_110, 110, 100));
+        assert_eq!(
+            (all.at(private as usize), all.at(group as usize), all.at(a as usize)),
+            (1000, 10_000, 10)
+        );
         // A stranger counts what is in the folders they can list; nothing is known of the rest.
         let t = |uid, gids: &[u32], idx: &Index| idx.folder_totals_for(Some(&idx.visible_to(uid, gids)));
         let stranger = t(2000, &[2000], &idx);
         assert_eq!(
-            (stranger[root as usize], stranger[open as usize], stranger[private as usize]),
+            (stranger.at(root as usize), stranger.at(open as usize), stranger.at(private as usize)),
             (110, 110, 0)
         );
-        assert_eq!(t(2000, &[5, 100], &idx)[root as usize], 10_110);
+        assert_eq!(t(2000, &[5, 100], &idx).at(root as usize), 10_110);
         assert_eq!(t(1000, &[], &idx), all);
         // A removed file stops counting.
         let (idx, _) = idx.apply(&[Change::Remove { path: b"/open/sub/s1".to_vec() }]);
         let after = idx.folder_totals();
-        assert_eq!((after[root as usize], after[open as usize], after[sub as usize]), (11_010, 10, 0));
-        assert_eq!(after[s1 as usize], 0);
+        assert_eq!(
+            (after.at(root as usize), after.at(open as usize), after.at(sub as usize)),
+            (11_010, 10, 0)
+        );
+        assert_eq!(after.at(s1 as usize), 0);
     }
 
     #[test]
@@ -3119,7 +2968,6 @@ mod tests {
         let root = b.push(b"/", NO_PARENT, 0, 0, FLAG_DIR).unwrap();
         b.push(b"Plain", root, 1, 0, 0).unwrap();
         let idx = b.build();
-        assert!(idx.fold_off.is_none());
         let up = |p: &str| Change::Upsert {
             path: p.into(),
             size: 1,
@@ -3129,10 +2977,8 @@ mod tests {
             stamps: Stamps::default(),
         };
         let (idx, _) = idx.apply(&[up("/Ωmega.txt"), up("/PLAIN2")]);
-        assert!(idx.fold_off.is_none(), "same-length folding needs no offsets");
         assert_eq!(idx.search("ωmega", o).len(), 1);
         let (idx, _) = idx.apply(&[up("/Ⱥbc"), up("/AFTER"), up("/ΩMEGA again")]);
-        assert!(idx.fold_off.is_some(), "a longer folded name needs offsets");
         for (query, want) in [("ⱥbc", 1), ("after", 1), ("ωmega", 2), ("plain", 2), ("ΩMEGA AGAIN", 1)] {
             assert_eq!(idx.search(query, o).len(), want, "{query}");
         }

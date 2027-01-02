@@ -21,7 +21,7 @@ fn stale_result_ids_are_rejected_after_rescans() {
             sorted: true,
             ordered: 0,
             version: 0,
-            totals: Arc::new(Vec::new()),
+            totals: Arc::default(),
             visible: Arc::default(),
             runs: Arc::default(),
             size: None,

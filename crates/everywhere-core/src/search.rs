@@ -45,12 +45,21 @@ impl Index {
         also: impl Fn(&[u8]) -> bool + Sync,
     ) -> Vec<u32> {
         let n = self.len();
-        let (hay, all): (&[u8], &[u32]) = if match_case {
-            (&self.names, &self.name_off)
-        } else {
-            (&self.names_folded, self.folded_offsets())
-        };
-        let first = Finder::new(needle);
+        let exact = Finder::new(needle);
+        if match_case && !needle.is_ascii() {
+            // Folding may join a letter with the ones beside it, so the folded names say nothing of a part of one.
+            return (0..n as u32)
+                .into_par_iter()
+                .filter(|&id| {
+                    let name = self.name(id);
+                    exact.find(name).is_some() && !self.is_deleted(id) && also(name)
+                })
+                .collect();
+        }
+        // A name that has the text as it is written has it folded as well.
+        let folded = if match_case { fold(needle) } else { needle.to_vec() };
+        let (hay, all) = self.names.pool();
+        let first = Finder::new(&folded);
         let chunk = (n / (rayon::current_num_threads() * 8)).max(4096);
         let starts: Vec<usize> = (0..n).step_by(chunk).collect();
         let parts: Vec<Vec<u32>> = starts
@@ -68,11 +77,17 @@ impl Index {
                     let at = pos + hit;
                     let row = row_at(offs, next, at);
                     let (start, stop) = (offs[row] as usize, offs[row + 1] as usize - 1);
-                    if at + needle.len() <= stop
-                        && !self.is_deleted((i0 + row) as u32)
-                        && also(&hay[start..stop])
-                    {
-                        out.push((i0 + row) as u32);
+                    let id = (i0 + row) as u32;
+                    let taken = || {
+                        if match_case {
+                            let name = self.name(id);
+                            exact.find(name).is_some() && also(name)
+                        } else {
+                            also(&hay[start..stop])
+                        }
+                    };
+                    if at + folded.len() <= stop && !self.is_deleted(id) && taken() {
+                        out.push(id);
                     }
                     pos = stop + 1;
                     next = row + 1;
