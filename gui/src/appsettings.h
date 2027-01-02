@@ -258,7 +258,7 @@ struct Options {
     bool desktopSearch = false;      // Linux: KRunner and GNOME's overview show Everywhere's results
     bool checkUpdates = false;       // look for a newer release when the program starts
     bool historySuggestionsAlways = false; // suggestions drop down while typing (off: when asked for)
-    int dragAction = 0;                    // files dragged onto a folder: 0 move, 1 copy, 2 as the desktop does (move on the same drive, copy to another)
+    int dragAction = 2;                    // files dragged onto a folder: 0 move, 1 copy, 2 as the desktop does (move on the same drive, copy to another)
     int splitColumns = 2;                  // the split view: panes side by side (1 to 3) ...
     int splitRows = 1;                     // ... and stacked in each column (1 or 2); 1 by 1 turns it off
     bool titleBarShowsTitle = false;       // the window title between the menus and the buttons, when the menu bar is the title bar

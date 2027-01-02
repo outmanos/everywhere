@@ -878,7 +878,7 @@ void MainWindow::moveTabToPane(int by) {
     onTabDropped(target, m_host->id, m_currentTab, DropZone::Center);
 }
 
-// Whether a drop moves its files: a key held (Shift moves, Ctrl copies) decides; otherwise Options > Appearance > Dragging
+// Whether a drop moves its files: a key held (Shift moves, Ctrl copies) decides; otherwise Options > Results > Dragging
 // files does, where "System default" is what the desktop's file managers do without asking: move within one drive, copy
 // to another.
 bool MainWindow::dropMoves(const QStringList &sources, const QString &folder, bool move, bool explicitChoice) const {

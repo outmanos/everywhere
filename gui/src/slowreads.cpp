@@ -13,12 +13,14 @@
 #include <QThread>
 #include <QTimer>
 
+#include <algorithm>
+
 namespace {
 
 constexpr qint64 Stuck = 10000, Wait = 3000, Slow = 1500;
 
 struct Mount {
-    QByteArray point, kind;
+    QByteArray point, kind, device = {};
 };
 
 struct Reading {
@@ -69,7 +71,7 @@ QList<Mount> mounts() {
             point += octal ? static_cast<char>(code) : written[i];
             if (octal) i += 3;
         }
-        out.append({point, fields[dash + 1]});
+        out.append({point, fields[dash + 1], fields.value(dash + 2)});
     }
 #endif
     return out;
@@ -128,6 +130,17 @@ void SlowReads::makeRoom(QThreadPool *pool, int threads) {
         for (const Reading &r : std::as_const(shared().reading)) slow += r.pool == pool && r.since.elapsed() > Slow;
     }
     pool->setMaxThreadCount(threads + qMin(slow, 16));
+}
+
+bool SlowReads::sameDrive(const QStringList &paths, const QString &folder) {
+    const QList<Mount> all = mounts();
+    // Two mounts of one drive (subvolumes of btrfs) have the same device. Windows has no such list, only the letter.
+    const auto drive = [&all](const QString &path) {
+        const Mount mount = mountOf(path, all);
+        return mount.device.isEmpty() ? mount.point.toLower() : mount.device;
+    };
+    const QByteArray there = drive(folder);
+    return std::all_of(paths.begin(), paths.end(), [&](const QString &path) { return drive(path) == there; });
 }
 
 bool SlowReads::start(const QString &path, std::function<void()> read, std::function<void(bool)> then, int priority) {

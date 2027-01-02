@@ -2,6 +2,7 @@
 #include "resultmodel.h"
 #include "fileicons.h"
 #include "files.h"
+#include "slowreads.h"
 #include "windowsproperties.h"
 #include <QDropEvent>
 #include <QMimeData>
@@ -1482,20 +1483,11 @@ void ResultModel::sayDropAction(QDropEvent *event, const QModelIndex &at) const 
     if (!event->isAccepted() || !at.isValid() || event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)) return;
     bool moves = g_dropDefault == 0;
     if (g_dropDefault == 2) {
-#ifdef Q_OS_WIN
         const ev::Row *target = loadedRow(at.row());
         if (!target) return;
-        // By the names of the drives: the disk is not asked at each movement of the mouse.
-        const auto drive = [](const QString &path) {
-            const QString plain = QDir::fromNativeSeparators(path);
-            return plain.startsWith(QLatin1String("//")) ? plain.section(QLatin1Char('/'), 0, 3) : plain.left(2);
-        };
-        const QString there = drive(ev::decodePath(target->path));
-        const QList<QUrl> urls = event->mimeData()->urls();
-        moves = std::all_of(urls.begin(), urls.end(), [&](const QUrl &url) { return drive(Files::fromUrl(url)).compare(there, Qt::CaseInsensitive) == 0; });
-#else
-        return;
-#endif
+        QStringList files;
+        for (const QUrl &url : event->mimeData()->urls()) files << Files::fromUrl(url);
+        moves = SlowReads::sameDrive(files, ev::decodePath(target->isDir() ? target->path : target->parent()));
     }
     event->setDropAction(moves ? Qt::MoveAction : Qt::CopyAction);
 }

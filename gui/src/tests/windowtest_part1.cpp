@@ -49,6 +49,7 @@
 
 #include "gridview.h"
 #include "mainwindow.h"
+#include "slowreads.h"
 #include "windowsstandalone.h"
 #ifdef Q_OS_WIN
 #include "everythingipc.h"
@@ -314,6 +315,20 @@ void section01(WindowTestContext &ctx) {
                 const bool moves = says(Qt::NoModifier) == Qt::MoveAction && says(Qt::ControlModifier) == Qt::CopyAction;
                 ResultModel::setDropDefault(1);
                 check(moves && says(Qt::NoModifier) == Qt::CopyAction && says(Qt::ShiftModifier) == Qt::MoveAction, "the mouse says whether a drop on a row will move or copy");
+                ResultModel::setDropDefault(2);
+                const QString here = files.path();
+#ifndef Q_OS_WIN
+                // A drive of its own where the file is, then another place of the same drive.
+                const QByteArray root = "1 0 8:1 / / rw - btrfs /dev/one rw\n2 1 8:2 / " + QFile::encodeName(here) + " rw - btrfs /dev/";
+                m->waitForRow(0);
+                SlowReads::pretend(root + "two rw\n", {});
+                const bool copies = says(Qt::NoModifier) == Qt::CopyAction;
+                SlowReads::pretend(root + "one rw\n", {});
+                m->waitForRow(0);
+                check(copies && says(Qt::NoModifier) == Qt::MoveAction, "with System default by the drives the files are on");
+                SlowReads::pretend({}, {});
+#endif
+                check(SlowReads::sameDrive({source}, here), "a file is on the drive of its folder");
                 ResultModel::setDropDefault(Options::load().dragAction);
                 QDropEvent let(window.view()->visualRect(i0).center(), Qt::CopyAction | Qt::MoveAction, &drop, Qt::LeftButton, Qt::ShiftModifier);
                 let.ignore();
@@ -346,7 +361,7 @@ void section01(WindowTestContext &ctx) {
                 Options drag = Options::load();
                 drag.dragAction = 0;
                 window.applyOptions(drag);
-                check(window.dropMoves(one, into, false, false) && window.dropMoves(one, into, true, true) && !window.dropMoves(one, into, false, true), "dragging files moves by default, and a key held decides");
+                check(window.dropMoves(one, into, false, false) && window.dropMoves(one, into, true, true) && !window.dropMoves(one, into, false, true), "dragging files can always move, and a key held decides");
                 drag.dragAction = 1;
                 window.applyOptions(drag);
                 check(!window.dropMoves(one, into, true, false) && window.dropMoves(one, into, true, true), "the option can make it copy");
@@ -354,7 +369,7 @@ void section01(WindowTestContext &ctx) {
                 window.applyOptions(drag);
                 const bool sameDrive = window.dropMoves(one, into, false, false);
                 const bool otherDrive = QStorageInfo(QStringLiteral("/dev/shm")).device() == QStorageInfo(files.path()).device() || !window.dropMoves(one, QStringLiteral("/dev/shm"), true, false);
-                check(sameDrive && otherDrive && !window.dropMoves(one, into, true, true) == false, "and System default moves on the same drive and copies to another");
+                check(Options().dragAction == 2 && sameDrive && otherDrive && !window.dropMoves(one, into, true, true) == false, "and System default, which it is at first, moves on the same drive and copies to another");
                 window.applyOptions(Options::load());
             }
             // The other pane's list takes part: a click in it selects there, then the pane takes over with the selection.

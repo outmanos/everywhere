@@ -22,6 +22,8 @@ public:
     // The first drive these paths are on that does not answer, empty when all do. Asked of network drives and those other
     // programs provide, which get three seconds; one that keeps somebody waiting is not asked again.
     static QString silent(const QStringList &paths);
+    // Whether all of these are on the drive that folder is on, by the names of the drives: no disk is asked.
+    static bool sameDrive(const QStringList &paths, const QString &folder);
     // Whether no thread is left that reads, after waiting for so long: else the program must end without them.
     static bool allDone(int milliseconds);
     // For tests: another mount table, and what is done to see whether a drive answers. Empty for the usual ones.

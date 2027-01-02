@@ -768,10 +768,6 @@ QWidget *OptionsDialog::interfacePage() {
     m_splitRows->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     m_splitRows->setToolTip(splitHelp);
     f->addRow(I18n::text("Split view rows"), m_splitRows);
-    m_dragAction = new QComboBox;
-    m_dragAction->addItems({I18n::text("Move"), I18n::text("Copy"), I18n::text("System default")});
-    m_dragAction->setToolTip(I18n::text("What dropping files on a folder does when no key is held. Shift always moves and Ctrl always copies. System default does what the desktop's file manager does without asking: move on the same drive, copy to another."));
-    f->addRow(I18n::text("Dragging files"), m_dragAction);
     m_statusFormat = new QLineEdit;
     m_statusFormat->setToolTip(I18n::text("Status bar with nothing selected: $o result count, $y total size (when every result has been loaded)"));
     f->addRow(I18n::text("Status bar, no selection"), m_statusFormat);
@@ -857,6 +853,10 @@ QWidget *OptionsDialog::resultsPage() {
     };
     connect(m_singleClick, &QComboBox::currentIndexChanged, this, underlineEnabled);
     underlineEnabled();
+    m_dragAction = new QComboBox;
+    m_dragAction->addItems({I18n::text("Move"), I18n::text("Copy"), I18n::text("System default")});
+    m_dragAction->setToolTip(I18n::text("What dropping files on a folder does when no key is held. Shift always moves and Ctrl always copies. System default does what the desktop's file manager does without asking: move on the same drive, copy to another."));
+    f->addRow(I18n::text("Dragging files"), m_dragAction);
     m_dateFormat = new QComboBox;
     m_dateFormat->addItems(Options::dateFormatNames());
     m_thousands = new QCheckBox(I18n::text("Group digits of large numbers"));
